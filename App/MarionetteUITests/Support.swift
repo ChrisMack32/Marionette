@@ -106,6 +106,18 @@ extension XCUIApplication {
         XCTFail("no hardware key reached the remote display: \(remoteDisplay.value ?? "")", file: file, line: line)
     }
 
+    /// Presses one of the app's own ⌘ combinations until `element` appears, up to three times: the
+    /// simulators lose a hardware key now and then, most often the first after a launch. Only for
+    /// combinations iOS has no use of its own for (iOS takes a lost ⌘, to open the Settings app),
+    /// and that open something: pressed again, a toggle would undo itself.
+    func typeKey(_ key: String, modifierFlags: XCUIElement.KeyModifierFlags, until element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        for _ in 0..<3 {
+            typeKey(key, modifierFlags: modifierFlags)
+            if element.waitForExistence(timeout: 5) { return }
+        }
+        XCTFail("\(element) did not appear after pressing the keys three times", file: file, line: line)
+    }
+
     /// Dismisses iOS's "Save Password?" offer, if it appears after a sign-in form. It covers the app
     /// and takes every touch until answered; whether it appears depends on the simulator's AutoFill
     /// state. It is in the app's hierarchy, or on older systems SpringBoard's.

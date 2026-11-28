@@ -54,7 +54,7 @@ xcrun simctl terminate "$udid" llc.turing.Marionette || true
 echo "screenshots in $out"
 
 ( sleep 25; xcrun simctl io "$udid" screenConfig --display=2 power on >/dev/null ) &
-xcodebuild test-without-building -project Marionette.xcodeproj -scheme Marionette -destination "platform=iOS Simulator,id=$udid" \
+TEST_RUNNER_MARIONETTE_EXTERNAL_DISPLAY=1 xcodebuild test-without-building -project Marionette.xcodeproj -scheme Marionette -destination "platform=iOS Simulator,id=$udid" \
     -derivedDataPath DerivedData -only-testing:MarionetteUITests/ExternalDisplayTests -parallel-testing-enabled NO \
     -collect-test-diagnostics never 2>&1 | grep -E "Test Case .*(passed|failed|skipped)|error:" || true
 

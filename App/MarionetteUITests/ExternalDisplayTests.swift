@@ -4,9 +4,10 @@
 import UIKit
 import XCTest
 
-/// A monitor attached to the simulator. XCUITest cannot attach one, so these skip unless the host
-/// does while the test waits (`Scripts/external-display.sh` powers display 2 on about 20 s after
-/// the test starts: the simulator does not reliably report a monitor already on at launch).
+/// A monitor attached to the simulator. XCUITest cannot attach one, so the monitor tests run only
+/// from `Scripts/external-display.sh` (`MARIONETTE_EXTERNAL_DISPLAY=1`), which powers display 2 on
+/// about 20 s after the test starts: the simulator does not reliably report a monitor already on
+/// at launch.
 final class ExternalDisplayTests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
@@ -14,13 +15,12 @@ final class ExternalDisplayTests: XCTestCase {
 
     @MainActor
     func testViewMenuSwitchesBetweenExternalOnlyAndMirror() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["MARIONETTE_EXTERNAL_DISPLAY"] == "1", "run through Scripts/external-display.sh")
         let app = XCUIApplication.marionette(autoConnect: true, extra: ["-MarionetteScenario", "two-displays"])
         app.remoteDisplay.waitToExist()
         XCTAssertTrue(app.waitForRemoteDisplay(containing: "High Performance"))
         // On a phone, External Only is where a session starts when a monitor is there.
-        guard app.element("external-only-trackpad").waitForExistence(timeout: 45) else {
-            throw XCTSkip("no external display attached to this simulator")
-        }
+        XCTAssertTrue(app.element("external-only-trackpad").waitForExistence(timeout: 45), "the monitor did not reach the app")
         XCTAssertTrue(app.waitForRemoteDisplay(containing: "trackpad mode"))
         XCTAssertFalse(app.buttons["toggle-input-mode"].isEnabled, "the picture is on the monitor: trackpad only")
 
@@ -49,12 +49,5 @@ final class ExternalDisplayTests: XCTestCase {
         XCTAssertTrue(app.waitForRemoteDisplay(containing: "High Performance"))
         app.openDisplayWindow()
         app.element("display-window").waitToExist(20)
-        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        shot.name = "display-window"
-        shot.lifetime = .keepAlways
-        add(shot)
-        let directory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appending(path: "Screenshots")
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? XCUIScreen.main.screenshot().pngRepresentation.write(to: directory.appending(path: "30-display-window.png"))
     }
 }

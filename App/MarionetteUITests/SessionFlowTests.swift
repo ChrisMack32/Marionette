@@ -312,21 +312,22 @@ final class SessionFlowTests: XCTestCase {
         let app = XCUIApplication.marionette(scenario: "two-displays", autoConnect: true)
         app.remoteDisplay.waitToExist()
         XCTAssertTrue(app.waitForRemoteDisplay(containing: "zoom"))
-        if ProcessInfo.processInfo.environment["PINCH_TRACKPAD"] == "1" {
-            app.showControls()
-            app.buttons["toggle-input-mode"].waitToExist().tap()
-            XCTAssertTrue(app.waitForRemoteDisplay(containing: "trackpad mode"))
-        }
+        let first = app.remoteDisplay.value as? String ?? ""
         app.openViewMenu()
         app.buttons["External Display"].firstMatch.waitToExist().tap()
-        Thread.sleep(forTimeInterval: 1)
-        let before = app.remoteDisplay.value as? String ?? ""
+        // The other display is a different size, so the report changes once it is showing.
+        XCTAssertTrue(waitForRemoteDisplayValue(app) { $0 != first }, "the display did not switch")
+        let zoom = { (value: String) in value.components(separatedBy: ", ").first { $0.hasPrefix("zoom") } }
+        let before = zoom(app.remoteDisplay.value as? String ?? "")
         app.remoteDisplay.pinch(withScale: 2.5, velocity: 2)
-        Thread.sleep(forTimeInterval: 1)
-        let after = app.remoteDisplay.value as? String ?? ""
-        print("PINCH before: \(before)\nPINCH after: \(after)")
-        XCTAssertNotEqual(before.components(separatedBy: ", ").first { $0.hasPrefix("zoom") },
-                          after.components(separatedBy: ", ").first { $0.hasPrefix("zoom") }, "the pinch zoomed")
+        XCTAssertTrue(waitForRemoteDisplayValue(app) { zoom($0) != before }, "the pinch did not zoom: \(app.remoteDisplay.value ?? "")")
+    }
+
+    /// Waits until the remote display's accessibility value passes the test.
+    @MainActor
+    private func waitForRemoteDisplayValue(_ app: XCUIApplication, timeout: TimeInterval = 10, _ test: @escaping (String) -> Bool) -> Bool {
+        let predicate = NSPredicate { object, _ in test((object as? XCUIElement)?.value as? String ?? "") }
+        return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: app.remoteDisplay)], timeout: timeout) == .completed
     }
 
     @MainActor
@@ -481,9 +482,18 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 10))
 
         guard #available(iOS 27, *) else { return }
+        // The remote display takes the hardware keyboard back from the system keyboard's field a
+        // moment after that has gone; a key pressed before then is lost.
+        XCTAssertTrue(app.waitForRemoteDisplay(containing: "has keyboard focus"))
         app.typeKey("v", modifierFlags: .command)
-        XCTAssertTrue(app.waitForRemoteDisplay(containing: "2 clipboard sends"))
-        XCTAssertTrue(app.waitForRemoteDisplay(containing: "5 key presses"))
+        // The simulator loses a hardware key now and then. Pressed again only if nothing at all
+        // arrived: a ⌘V that came as keys without the clipboard is a failure, not a lost key.
+        if !app.waitForRemoteDisplay(containing: "2 clipboard sends", timeout: 5),
+           (app.remoteDisplay.value as? String ?? "").contains("3 key presses") {
+            app.typeKey("v", modifierFlags: .command)
+        }
+        XCTAssertTrue(app.waitForRemoteDisplay(containing: "2 clipboard sends"), "\(app.remoteDisplay.value ?? "")")
+        XCTAssertTrue(app.waitForRemoteDisplay(containing: "5 key presses"), "\(app.remoteDisplay.value ?? "")")
         XCTAssertFalse(app.element("clipboard-changed").exists)
     }
 
@@ -534,23 +544,26 @@ final class SessionFlowTests: XCTestCase {
         app.buttons["close-session"].waitToExist()
 
         // ⌃⌥⌘W disconnects; in the library the usual ⌘N adds a computer.
-        app.typeKey("w", modifierFlags: chord)
-        app.buttons["computer-Studio Mac"].waitToExist()
-        app.typeKey("n", modifierFlags: .command)
-        app.textFields["address"].waitToExist()
+        app.typeKey("w", modifierFlags: chord, until: app.buttons["computer-Studio Mac"])
+        app.typeKey("n", modifierFlags: .command, until: app.textFields["address"])
     }
 
     @MainActor
     func testLibraryShortcutsFromAHardwareKeyboard() {
         let app = XCUIApplication.marionette()
         app.buttons["computer-Studio Mac"].waitToExist()
-        // A plain key first: the simulator drops the first modified key after a launch.
-        app.typeKey("b", modifierFlags: [])
+        // ⌘N first: iOS has no use of its own for it, so it can be pressed again when the simulator
+        // loses the first key after a launch.
+        app.typeKey("n", modifierFlags: .command, until: app.textFields["address"])
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.textFields["address"].waitForNonExistence(timeout: 5))
+        // iOS sometimes takes ⌘, for itself and opens the Settings app at its top level: about half
+        // the time on the iPhone 17 simulator, now and then on the iPad Pro (both iOS 27.0). Not yet
+        // checked on a device.
+        XCTExpectFailure("iOS can take ⌘, and open the Settings app", options: .nonStrict())
+        addTeardownBlock { @MainActor in XCUIApplication(bundleIdentifier: "com.apple.Preferences").terminate() }
         app.typeKey(",", modifierFlags: .command)
         app.switches["natural-scrolling"].waitToExist()
-        app.buttons["Done"].tap()
-        app.typeKey("n", modifierFlags: .command)
-        app.textFields["address"].waitToExist()
     }
 
     @MainActor

@@ -44,11 +44,39 @@ are simulated with a seeded impairment layer. Every back end also has to pass th
 ## UI tests and screenshots
 
 UI tests run the app against a simulated back end, so they need no computer to connect to. Run the
-whole suite on an iPhone and on an iPad simulator.
+whole suite on an iPhone and on an iPad simulator with `Scripts/ui-test.sh`, which takes about half
+an hour for each:
 
 ```
-xcodebuild test -project Marionette.xcodeproj -scheme Marionette \
-    -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath DerivedData
+Scripts/ui-test.sh                      # builds, then runs the suite on the iPhone and on the iPad
+Scripts/ui-test.sh --pause-vms iphone   # one device; UTM's running virtual machines stopped meanwhile
+Scripts/ui-test.sh --no-build ipad -only-testing:MarionetteUITests/SessionFlowTests/testKeyboardAccessory
+```
+
+A failure from this script is the test's or the app's, not left-over state. It keeps its own
+simulators, named "Marionette UI Tests …", and gives each run a fresh clone of a template that has
+been through its first boot, so nothing from an earlier run, another test or someone's own use of a
+simulator carries over. Results are kept in `Artifacts/ui-tests/<device>/`; open one in Xcode for a
+failure's screenshots. What it cannot control, it checks:
+
+- Run one UI test run at a time, with no other simulator booted. Two simulators, or one beside a
+  virtual machine, make a Mac with 16 GB swap, and taps and waits then outlast the tests' timeouts.
+  The script refuses a second run and warns about booted simulators and about swap in use.
+- `--pause-vms` saves and stops a UTM virtual machine that can save its state, and asks one that
+  cannot to shut down; both are started again when the run ends. A VNC server inside a guest that
+  shut down has to be started again by hand.
+- DeviceHub copies every booted simulator's clipboard to this Mac's and back. The copy coming back
+  moves the simulator's change count after the app's own write, so the app takes it for the user's
+  copy, and the tests' text lands on this Mac's clipboard. DeviceHub reads its
+  `pasteboardSyncEnabled` setting only at launch, so the script quits it, turns the sync off for the
+  run, and afterwards restores the setting and opens DeviceHub again. Quitting DeviceHub shuts down
+  the simulators it was showing. Simulator.app syncs too: the script warns while it is open.
+- The script waits for the Mac's load to fall below one and a half times its number of cores before
+  it starts the tests.
+- The iPhone Duo is not in the script's matrix: keys pressed from XCUITest never reach its simulator
+  (see below).
+
+```
 Scripts/screenshots.sh                  # every screen, light and dark, on each simulator in the review matrix
 Scripts/screenshots.sh "iPhone Duo"     # only devices whose name contains the argument
 Scripts/external-display.sh <simulator udid> <label>   # attaches a monitor to the simulator and checks each mode
@@ -59,8 +87,9 @@ Screenshots are written to `Artifacts/screenshots/<device>/`.
 The pictures for the App Store are made differently, from real sessions:
 [App Store assets](app-store-assets.md).
 
-The live tests, the manual set-up and the pasteboard measurement in the same test target skip
-themselves unless their environment variables are set.
+The live tests, the manual set-up, the App Store captures, the external display test and the
+pasteboard measurement in the same test target skip themselves unless their environment variables
+are set.
 
 `xcodebuild` passes a variable to the tests only when its name starts with `TEST_RUNNER_`, which it
 strips: `TEST_RUNNER_MARIONETTE_TEST_HOST=… xcodebuild test …`. The scripts do this.
