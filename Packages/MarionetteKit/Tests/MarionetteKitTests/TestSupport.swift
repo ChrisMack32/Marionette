@@ -60,6 +60,8 @@ struct Fixture {
     let backend: RecordingBackend
     let secrets = InMemorySecretStore()
     let pasteboard = InMemoryPasteboard()
+    /// The clipboard the model uses in place of `pasteboard`.
+    var localPasteboard: (any LocalPasteboard)?
     let repository: ComputerRepository
     let defaults: UserDefaults
     var computer: ComputerConfiguration
@@ -95,7 +97,7 @@ struct Fixture {
 
     func makeModel() -> SessionModel {
         var dependencies = SessionModel.Dependencies(
-            ladder: ladder, secrets: secrets, pasteboard: pasteboard, clock: SystemClock(), repository: repository, defaults: defaults
+            ladder: ladder, secrets: secrets, pasteboard: localPasteboard ?? pasteboard, clock: SystemClock(), repository: repository, defaults: defaults
         )
         dependencies.mutesAudio = true
         dependencies.bannerDuration = nil

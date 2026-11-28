@@ -96,6 +96,53 @@ import Testing
         model.disconnect()
     }
 
+    /// Another app can copy between Marionette's write and its next look at the change count; that
+    /// copy is the user's, and is flagged.
+    @Test func aCopyInAnotherAppStraightAfterARemoteDeliveryIsNews() async throws {
+        var fixture = try fixture(mode: .explicit)
+        let pasteboard = CopiedOverAfterWrite()
+        fixture.localPasteboard = pasteboard
+        let model = try await connected(fixture)
+        fixture.backend.sessions[0].simulateRemoteCopy("from the Mac")
+        try await waitUntil { await pasteboard.items.first?.text == "copied in another app" }
+        try await waitUntil { model.clipboard.hasUnsentChange }
+        model.disconnect()
+    }
+
+    /// A look at the change count that Marionette's own write overtakes answers with the count from
+    /// before the write; that is not a change.
+    @Test func aRemoteCopyIsNotNewsWhileTheChangeCountIsSlowToRead() async throws {
+        var fixture = try fixture(mode: .explicit)
+        let pasteboard = SlowToCount()
+        fixture.localPasteboard = pasteboard
+        let model = try await connected(fixture)
+        // The first look is the one made as the session opened; the next is a poll's.
+        try await waitUntil { await pasteboard.looks >= 2 }
+        fixture.backend.sessions[0].simulateRemoteCopy("from the Mac")
+        try await waitUntil { await pasteboard.items.first?.text == "from the Mac" }
+        try await Task.sleep(for: SlowToCount.delay * 2)
+        #expect(!model.clipboard.hasUnsentChange)
+        model.disconnect()
+    }
+
+    /// The count an app sees can catch up late with writes made elsewhere before, and so move
+    /// after Marionette's own write with nothing new on the clipboard; that is not a change. A copy
+    /// made afterwards still is.
+    @Test func aChangeCountThatCatchesUpAfterARemoteDeliveryIsNotNews() async throws {
+        var fixture = try fixture(mode: .explicit)
+        let pasteboard = CatchesUpLate()
+        fixture.localPasteboard = pasteboard
+        let model = try await connected(fixture)
+        fixture.backend.sessions[0].simulateRemoteCopy("from the Mac")
+        try await waitUntil { await pasteboard.items.first?.text == "from the Mac" }
+        await pasteboard.catchUp()
+        try await settle()
+        #expect(!model.clipboard.hasUnsentChange)
+        await pasteboard.write([ClipboardItem(text: "copied here")], localOnly: false)
+        try await waitUntil { model.clipboard.hasUnsentChange }
+        model.disconnect()
+    }
+
     @Test func aRepeatedRemoteDeliveryDoesNotReplaceANewerLocalCopy() async throws {
         let fixture = try fixture(mode: .explicit)
         let model = try await connected(fixture)
@@ -112,7 +159,8 @@ import Testing
 
         // Once something has been pasted there, the Mac's earlier contents are a change again.
         model.paste("newer, from the phone")
-        try await waitUntil { session.remoteClipboard.first?.text == "newer, from the phone" }
+        // The Mac holds it before the send returns; the dot goes once Marionette has noted the send.
+        try await waitUntil { session.remoteClipboard.first?.text == "newer, from the phone" && !model.clipboard.hasUnsentChange }
         session.simulateRemoteCopy("from the Mac")
         try await waitUntil { await fixture.pasteboard.items.first?.text == "from the Mac" }
         model.disconnect()
@@ -403,5 +451,83 @@ import Testing
             ClipboardConversion.png: png, ClipboardConversion.utf8Text: Data("caption".utf8),
         ]))
         #expect(ClipboardConversion.outgoing(["com.example.private": Data([1])]) == nil)
+    }
+}
+
+/// A clipboard on which another app copies something the moment Marionette's first write is done.
+private actor CopiedOverAfterWrite: LocalPasteboard {
+    private(set) var items: [ClipboardItem] = []
+    private(set) var changeCount = 0
+    private var hasBeenCopiedOver = false
+
+    var isConcealed: Bool { false }
+
+    func contains(_ type: String) -> Bool { items.contains { $0.representations[type] != nil } }
+
+    func read() -> [ClipboardItem] { items }
+
+    func write(_ items: [ClipboardItem], localOnly: Bool) -> Int {
+        self.items = items
+        changeCount += 1
+        let written = changeCount
+        if !hasBeenCopiedOver {
+            hasBeenCopiedOver = true
+            self.items = [ClipboardItem(text: "copied in another app")]
+            changeCount += 1
+        }
+        return written
+    }
+}
+
+/// A clipboard that takes a while to answer with its change count, and answers with the count it
+/// had when asked.
+private actor SlowToCount: LocalPasteboard {
+    static let delay = Duration.milliseconds(300)
+    private(set) var items: [ClipboardItem] = []
+    /// How many times the change count has been asked for.
+    private(set) var looks = 0
+    private var count = 0
+
+    var changeCount: Int {
+        get async {
+            let asked = count
+            looks += 1
+            try? await Task.sleep(for: Self.delay)
+            return asked
+        }
+    }
+
+    var isConcealed: Bool { false }
+
+    func contains(_ type: String) -> Bool { items.contains { $0.representations[type] != nil } }
+
+    func read() -> [ClipboardItem] { items }
+
+    func write(_ items: [ClipboardItem], localOnly: Bool) -> Int {
+        self.items = items
+        count += 1
+        return count
+    }
+}
+
+/// A clipboard whose change count, as this app sees it, lags behind writes made elsewhere until
+/// told to catch up.
+private actor CatchesUpLate: LocalPasteboard {
+    private(set) var items: [ClipboardItem] = []
+    private(set) var changeCount = 0
+
+    func catchUp() { changeCount += 2 }
+
+    var isConcealed: Bool { false }
+
+    func contains(_ type: String) -> Bool { items.contains { $0.representations[type] != nil } }
+
+    func read() -> [ClipboardItem] { items }
+
+    @discardableResult
+    func write(_ items: [ClipboardItem], localOnly: Bool) -> Int {
+        self.items = items
+        changeCount += 1
+        return changeCount
     }
 }

@@ -73,6 +73,15 @@ public final class ClipboardBridge {
     @ObservationIgnored private var acknowledgedChangeCount: Int?
     /// True while Marionette is writing remote contents locally; the change that causes is not the user's.
     @ObservationIgnored private var isWriting = false
+    /// Counts Marionette's writes. A look at the change count that one of them overtook answers
+    /// with the count from before it, which is no change of the user's.
+    @ObservationIgnored private var writes = 0
+    /// A private pasteboard type, new for each write, that Marionette's last write carries. The
+    /// change count an app sees can move after its own write with nothing new on the clipboard:
+    /// it catches up late with writes made in other processes before (seen in the iOS 27.0
+    /// simulator, after the test runner's writes). While the stamp is there, the contents are
+    /// still Marionette's.
+    @ObservationIgnored private var ownStamp: String?
     @ObservationIgnored private var lastSent: [ClipboardItem]?
     /// The last contents the remote computer delivered, as it delivered them; kept across
     /// reconnects, which deliver the remote clipboard again.
@@ -154,10 +163,14 @@ public final class ClipboardBridge {
         guard generation == token, !converted.isEmpty else { return }
         if let lastWritten, lastWritten.items == converted, await pasteboard.changeCount == lastWritten.changeCount { return }
         isWriting = true
+        writes += 1
+        let stamp = "llc.turing.Marionette.write.\(UUID().uuidString)"
+        var stamped = converted
+        stamped[0].representations[stamp] = Data([1])
         // Kept off Universal Clipboard: it came from another computer, not from this person's devices.
-        await pasteboard.write(converted, localOnly: true)
-        let count = await pasteboard.changeCount
+        let count = await pasteboard.write(stamped, localOnly: true)
         isWriting = false
+        ownStamp = stamp
         guard generation == token else { return }
         acknowledgedChangeCount = count
         lastWritten = (converted, count)
@@ -168,9 +181,14 @@ public final class ClipboardBridge {
     /// Looks at the local change count; flags a change, and in automatic mode sends it.
     public func checkLocalPasteboard() async {
         guard let sync, isActive, !isWriting else { return }
-        let token = generation
+        let token = generation, writesBefore = writes
         let count = await pasteboard.changeCount
-        guard generation == token, !isWriting, let acknowledged = acknowledgedChangeCount, count != acknowledged else { return }
+        guard generation == token, !isWriting, writes == writesBefore, let acknowledged = acknowledgedChangeCount, count != acknowledged else { return }
+        if let ownStamp, await pasteboard.contains(ownStamp) {
+            if generation == token, !isWriting, writes == writesBefore { acknowledgedChangeCount = count }
+            return
+        }
+        guard generation == token, !isWriting, writes == writesBefore else { return }
         guard sendsAutomatically else {
             hasUnsentChange = true
             return

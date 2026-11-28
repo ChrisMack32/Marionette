@@ -283,10 +283,15 @@ public protocol LocalPasteboard: Sendable {
     /// Whether the contents are marked as concealed (``PasteboardType/concealed``), as password
     /// managers do. Must not show the system paste confirmation.
     var isConcealed: Bool { get async }
+    /// Whether an item has a representation of `type`. Must not show the system paste confirmation.
+    func contains(_ type: String) async -> Bool
     /// Reads the contents. On iOS this may show the system paste confirmation.
     func read() async -> [ClipboardItem]
-    /// Replaces the contents. `localOnly` keeps them off Universal Clipboard.
-    func write(_ items: [ClipboardItem], localOnly: Bool) async
+    /// Replaces the contents. `localOnly` keeps them off Universal Clipboard. Returns the change
+    /// count the write left, read with it: a copy made in another app straight afterwards must not
+    /// pass for this write.
+    @discardableResult
+    func write(_ items: [ClipboardItem], localOnly: Bool) async -> Int
 }
 
 public actor InMemoryPasteboard: LocalPasteboard {
@@ -303,15 +308,21 @@ public actor InMemoryPasteboard: LocalPasteboard {
         items.contains { $0.representations[PasteboardType.concealed] != nil }
     }
 
+    public func contains(_ type: String) -> Bool {
+        items.contains { $0.representations[type] != nil }
+    }
+
     public func read() async -> [ClipboardItem] {
         readCount += 1
         return items
     }
 
-    public func write(_ items: [ClipboardItem], localOnly: Bool) async {
+    @discardableResult
+    public func write(_ items: [ClipboardItem], localOnly: Bool) async -> Int {
         self.items = items
         lastWriteWasLocalOnly = localOnly
         changeCount += 1
+        return changeCount
     }
 }
 

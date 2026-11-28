@@ -18,6 +18,10 @@ struct SystemPasteboard: LocalPasteboard {
         get async { await MainActor.run { UIPasteboard.general.contains(pasteboardTypes: [PasteboardType.concealed]) } }
     }
 
+    func contains(_ type: String) async -> Bool {
+        await MainActor.run { UIPasteboard.general.contains(pasteboardTypes: [type]) }
+    }
+
     /// Everything copied here that a Mac can use: text, rich text, web content, links and images.
     func read() async -> [ClipboardItem] {
         await MainActor.run {
@@ -41,7 +45,8 @@ struct SystemPasteboard: LocalPasteboard {
         }
     }
 
-    func write(_ items: [ClipboardItem], localOnly: Bool) async {
+    @discardableResult
+    func write(_ items: [ClipboardItem], localOnly: Bool) async -> Int {
         await MainActor.run {
             let pasteboardItems: [[String: Any]] = items.map { item in
                 var representations: [String: Any] = [:]
@@ -56,6 +61,7 @@ struct SystemPasteboard: LocalPasteboard {
                 return representations
             }
             UIPasteboard.general.setItems(pasteboardItems, options: [.localOnly: localOnly])
+            return UIPasteboard.general.changeCount
         }
     }
 }
