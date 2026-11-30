@@ -1052,7 +1052,8 @@ public final class SessionModel: Identifiable {
         guard panel != uiState.inputPanel else { return }
         // Folded like a laptop the lower pane holds the trackpad or the Mac keyboard, nothing else.
         // Switching between those two is about that pane only: unfolded, what was there before
-        // comes back, and what the keyboard control brings up is as it was.
+        // comes back, and what the keyboard control brings up is as it was. The next fold brings
+        // the choice back.
         if uiState.isDeckDocked {
             guard panel.isAvailableDocked else { return }
         }
@@ -1060,7 +1061,7 @@ public final class SessionModel: Identifiable {
         uiState.inputPanel = panel
         if panel != .hidden, !uiState.isDeckDocked { lastShownPanel = panel }
         if uiState.deckSurface == nil { setDeckOverlap(0) }
-        savePreferences()
+        savePreferences(dockedInputPanel: uiState.isDeckDocked ? panel : nil)
     }
 
     /// The keyboard control was pressed: it shows the last panel shown (or the one chosen in
@@ -1091,9 +1092,9 @@ public final class SessionModel: Identifiable {
             controlsCollapsedBeforeDocking = uiState.areControlsCollapsed
             collapseControls(true)
             inputPanelBeforeDocking = uiState.inputPanel
-            if !uiState.inputPanel.isAvailableDocked {
-                uiState.inputPanel = uiState.inputPanel.docked
-            }
+            // Read at each fold: the choice may have been made in another window since this one opened.
+            let chosen = SessionPreferences(defaults: dependencies.defaults).dockedInputPanel
+            uiState.inputPanel = chosen ?? uiState.inputPanel.docked
         } else {
             if let before = controlsCollapsedBeforeDocking {
                 controlsCollapsedBeforeDocking = nil
@@ -2182,11 +2183,14 @@ public final class SessionModel: Identifiable {
         }
     }
 
-    private func savePreferences() {
+    /// - Parameter dockedInputPanel: A choice for the lower pane folded like a laptop made just now.
+    ///   Without one the stored choice is left as it is.
+    private func savePreferences(dockedInputPanel: InputPanel? = nil) {
         // Start from what is stored, so settings changed elsewhere while this session was open are kept.
         var preferences = SessionPreferences(defaults: dependencies.defaults)
         preferences.inputMode = inputModeBeforeExternal ?? uiState.inputMode
         preferences.inputPanel = inputPanelBeforeDocking ?? uiState.inputPanel
+        if let dockedInputPanel { preferences.dockedInputPanel = dockedInputPanel }
         preferences.isFullScreen = uiState.isFullScreen
         // Docking folds the strip away by itself; what is kept is what the user chose.
         preferences.areControlsCollapsed = controlsCollapsedBeforeDocking ?? uiState.areControlsCollapsed

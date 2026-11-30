@@ -637,14 +637,13 @@ final class SessionFlowTests: XCTestCase {
         let app = XCUIApplication.marionette(autoConnect: true, extra: ["-MarionetteFoldOverride", "docked"])
         app.remoteDisplay.waitToExist()
         XCTAssertTrue(app.waitForRemoteDisplay(containing: "High Performance"))
-        // Docked, the strip folds itself away, and nothing at the bottom becomes the trackpad.
+        // Docked, the strip folds itself away, and nothing at the bottom becomes the Mac keyboard.
         app.buttons["expand-controls"].waitToExist()
         XCTAssertFalse(app.buttons["collapse-controls"].exists)
-        app.element("deck-trackpad").waitToExist()
+        app.element("mac-keyboard").waitToExist()
         app.showControls()
         let panel = app.buttons["input-panel"].waitToExist()
-        panel.tap()
-        app.element("mac-keyboard").waitToExist()
+        XCTAssertEqual(panel.value as? String, "Mac Keyboard")
         // The pointer control is about the picture alone.
         app.buttons["toggle-input-mode"].tap()
         XCTAssertTrue(app.waitForRemoteDisplay(containing: "trackpad mode"))

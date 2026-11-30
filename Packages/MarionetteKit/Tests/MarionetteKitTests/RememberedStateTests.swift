@@ -152,21 +152,78 @@ import Testing
         model.toggleInputPanel()
         #expect(model.uiState.deckSurface == .keyboard)
         model.setDeckDocked(false)
+    }
 
-        // Nothing at the bottom becomes the trackpad.
-        model.setInputPanel(.hidden)
+    @Test func foldedLikeALaptopNothingAtTheBottomBecomesTheMacKeyboard() throws {
+        let fixture = try Fixture()
+        let model = fixture.makeModel()
         model.setDeckDocked(true)
-        #expect(model.uiState.deckSurface == .trackpad)
+        #expect(model.uiState.deckSurface == .keyboard)
         // Switching the lower pane is about that pane only: unfolded, nothing is at the bottom
         // again, and the keyboard control still brings up what it did before.
         model.toggleInputPanel()
-        #expect(model.uiState.deckSurface == .keyboard)
+        #expect(model.uiState.deckSurface == .trackpad)
         model.setDeckDocked(false)
         #expect(model.uiState.inputPanel == .hidden)
         #expect(SessionPreferences(defaults: fixture.defaults).inputPanel == .hidden)
         #expect(model.panelForKeyboardControl == .systemKeyboard)
         model.toggleInputPanel()
         #expect(model.uiState.inputPanel == .systemKeyboard)
+    }
+
+    @Test func foldedLikeALaptopTheTrackpadChosenUnfoldedStaysTheTrackpad() throws {
+        let fixture = try Fixture()
+        let model = fixture.makeModel()
+        model.setInputPanel(.trackpad)
+        model.setDeckDocked(true)
+        #expect(model.uiState.deckSurface == .trackpad)
+    }
+
+    @Test func foldedLikeALaptopTheLowerPaneHoldsWhatWasLastChosenThere() throws {
+        let fixture = try Fixture()
+        let model = fixture.makeModel()
+        model.setDeckDocked(true)
+        model.setInputPanel(.trackpad)
+        model.setDeckDocked(false)
+        // Whatever is at the bottom unfolded, the next fold brings back the trackpad.
+        model.setInputPanel(.deckKeyboard)
+        model.setDeckDocked(true)
+        #expect(model.uiState.deckSurface == .trackpad)
+        model.setInputPanel(.deckKeyboard)
+        model.setDeckDocked(false)
+        model.setInputPanel(.trackpad)
+        model.setDeckDocked(true)
+        #expect(model.uiState.deckSurface == .keyboard)
+        model.setDeckDocked(false)
+        #expect(model.uiState.inputPanel == .trackpad)
+
+        // And in the next session.
+        #expect(SessionPreferences(defaults: fixture.defaults).dockedInputPanel == .deckKeyboard)
+        let next = fixture.makeModel()
+        next.setDeckDocked(true)
+        #expect(next.uiState.deckSurface == .keyboard)
+        next.toggleInputPanel()
+        let last = fixture.makeModel()
+        last.setInputPanel(.deckKeyboard)
+        last.setDeckDocked(true)
+        #expect(last.uiState.deckSurface == .trackpad)
+    }
+
+    /// Two windows on an iPad each have a session; the choice made in one is the one the other
+    /// folds to, even when the other saves its own preferences in between.
+    @Test func foldedLikeALaptopTheChoiceMadeInAnotherWindowIsKept() throws {
+        let fixture = try Fixture()
+        let first = fixture.makeModel()
+        let second = fixture.makeModel()
+        first.setDeckDocked(true)
+        first.setInputPanel(.trackpad)
+        first.setDeckDocked(false)
+        second.setDeckDocked(true)
+        second.setInputPanel(.deckKeyboard)
+        first.setFullScreen(true)
+        first.setDeckDocked(true)
+        #expect(first.uiState.deckSurface == .keyboard)
+        #expect(SessionPreferences(defaults: fixture.defaults).dockedInputPanel == .deckKeyboard)
     }
 
     @Test func dockingFoldsTheControlStripAwayAndUnfoldingBringsItBack() throws {

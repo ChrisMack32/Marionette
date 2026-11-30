@@ -29,12 +29,12 @@ public enum InputPanel: String, Sendable, Hashable, Codable, CaseIterable {
     /// trackpad or the Mac keyboard.
     public var isAvailableDocked: Bool { self == .trackpad || self == .deckKeyboard }
 
-    /// What the panel becomes folded like a laptop: nothing becomes the trackpad, the system
-    /// keyboard the Mac keyboard.
+    /// What the panel becomes folded like a laptop: the trackpad stays the trackpad, and anything
+    /// else becomes the Mac keyboard, which has a trackpad of its own in the room the pane leaves.
     public var docked: InputPanel {
         switch self {
-        case .trackpad, .hidden: .trackpad
-        case .deckKeyboard, .systemKeyboard: .deckKeyboard
+        case .trackpad: .trackpad
+        case .deckKeyboard, .systemKeyboard, .hidden: .deckKeyboard
         }
     }
 
@@ -136,6 +136,9 @@ public struct SessionPreferences: Sendable, Hashable {
     /// What the keyboard control shows when pressed with nothing showing, until another is chosen
     /// from its menu (Settings). Never ``InputPanel/hidden``.
     public var defaultInputPanel: InputPanel = .systemKeyboard
+    /// What the user last chose for the lower pane folded like a laptop: the trackpad or the Mac
+    /// keyboard. `nil` until they switch it there; folding then picks from the panel shown unfolded.
+    public var dockedInputPanel: InputPanel?
     /// The remote display fills the screen: no bars, no clock, no home indicator.
     public var isFullScreen = false
     /// The control strip is folded away into its handle.
@@ -162,6 +165,7 @@ public struct SessionPreferences: Sendable, Hashable {
     private static let inputModeKey = "session.inputMode"
     private static let inputPanelKey = "session.inputPanel"
     private static let defaultInputPanelKey = "input.defaultPanel"
+    private static let dockedInputPanelKey = "session.dockedInputPanel"
     private static let fullScreenKey = "session.fullScreen"
     private static let controlsCollapsedKey = "session.controlsCollapsed"
     private static let naturalScrollingKey = "input.naturalScrolling"
@@ -178,6 +182,9 @@ public struct SessionPreferences: Sendable, Hashable {
         if let raw = defaults.string(forKey: Self.inputPanelKey), let panel = InputPanel(rawValue: raw) { inputPanel = panel }
         if let raw = defaults.string(forKey: Self.defaultInputPanelKey), let panel = InputPanel(rawValue: raw), panel != .hidden {
             defaultInputPanel = panel
+        }
+        if let raw = defaults.string(forKey: Self.dockedInputPanelKey), let panel = InputPanel(rawValue: raw), panel.isAvailableDocked {
+            dockedInputPanel = panel
         }
         isFullScreen = defaults.bool(forKey: Self.fullScreenKey)
         areControlsCollapsed = defaults.bool(forKey: Self.controlsCollapsedKey)
@@ -201,6 +208,7 @@ public struct SessionPreferences: Sendable, Hashable {
         defaults.set(inputMode.rawValue, forKey: Self.inputModeKey)
         defaults.set(inputPanel.rawValue, forKey: Self.inputPanelKey)
         defaults.set(defaultInputPanel.rawValue, forKey: Self.defaultInputPanelKey)
+        defaults.set(dockedInputPanel?.rawValue, forKey: Self.dockedInputPanelKey)
         defaults.set(isFullScreen, forKey: Self.fullScreenKey)
         defaults.set(areControlsCollapsed, forKey: Self.controlsCollapsedKey)
         defaults.set(naturalScrolling, forKey: Self.naturalScrollingKey)
