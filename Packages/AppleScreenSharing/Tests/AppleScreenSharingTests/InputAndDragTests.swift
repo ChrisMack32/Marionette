@@ -14,6 +14,8 @@ private func connect(
     let transport = ScriptedMacTransport(options: options)
     var backend = AppleScreenSharingBackend()
     backend.sessionTiming.inputSettlingTime = .zero
+    // Tests that count pointer events would count a nudge too; ScriptedPointerNudgeTests turn it on.
+    backend.sessionTiming.pointerNudgeDelay = nil
     configure(&backend)
     let session = try await backend.connect(ScriptedMacTests.standardRequest(transport))
     return (session, transport.latest)
@@ -174,6 +176,195 @@ private extension RemoteSession {
         #expect(sealed.suffix(2).contains { $0.event == .key(keysym: 0xffe1, isDown: false) })
         #expect(sealed.suffix(2).contains { $0.event == .pointer(mask: 0, x: 7, y: 8) })
         #expect(mac.inputTraffic == sealed.map(\.event))
+    }
+}
+
+/// A Mac sends the cursor shape a move leads to only when it sees a further move, so a pointer that
+/// comes to rest is moved a point aside and back (Docs/protocol/apple-screen-sharing.md, "Cursor
+/// shapes"). The scripted display is 64 × 48 pixels at 2x: a point is two pixels.
+@Suite struct ScriptedPointerNudgeTests {
+    static let delay = Duration.milliseconds(20)
+
+    private func connectNudging(_ options: ScriptedMac.Options = ScriptedMac.Options()) async throws -> (session: any RemoteSession, mac: ScriptedMac) {
+        try await connect(options) { $0.sessionTiming.pointerNudgeDelay = Self.delay }
+    }
+
+    @Test func aPointerAtRestIsNudgedAPointAsideAndBack() async throws {
+        let (session, mac) = try await connectNudging()
+        try session.point(10, 20)
+        await until("the nudge") { mac.inputTraffic.count >= 3 }
+        #expect(mac.inputTraffic == [.pointer(mask: 0, x: 10, y: 20), .pointer(mask: 0, x: 12, y: 20), .pointer(mask: 0, x: 10, y: 20)])
+        await session.disconnect()
+    }
+
+    /// Leaving an edge and entering it again could set off a hot corner or the Dock.
+    @Test func aPointerOnAnEdgeIsNudgedAlongIt() async throws {
+        let (session, mac) = try await connectNudging()
+        try session.point(63, 20)
+        await until("the first nudge") { mac.inputTraffic.count >= 3 }
+        try session.point(62, 47)
+        await until("the second nudge") { mac.inputTraffic.count >= 6 }
+        #expect(mac.inputTraffic == [
+            .pointer(mask: 0, x: 63, y: 20), .pointer(mask: 0, x: 63, y: 22), .pointer(mask: 0, x: 63, y: 20),
+            .pointer(mask: 0, x: 62, y: 47), .pointer(mask: 0, x: 60, y: 47), .pointer(mask: 0, x: 62, y: 47),
+        ])
+        await session.disconnect()
+    }
+
+    /// A nudge between the clicks of a double click, or during a drag, would change what they do.
+    @Test func noNudgeInACornerNorForAPressADragOrARelease() async throws {
+        let (session, mac) = try await connect { $0.sessionTiming.pointerNudgeDelay = .seconds(10) }
+        let core = try #require((session as? ARDSession)?.core)
+        func isNudgeDue() -> Bool { core.shared.withLock { $0.restingPointer != nil } }
+        try session.point(63, 47)
+        #expect(!isNudgeDue())
+        try session.point(10, 20)
+        #expect(isNudgeDue())
+        try session.point(10, 20, .primary)
+        #expect(!isNudgeDue())
+        try session.point(30, 31, .primary)
+        #expect(!isNudgeDue())
+        // Let go a little way off, as a finger may.
+        try session.point(31, 31)
+        #expect(!isNudgeDue())
+        await until("the input") { mac.inputTraffic.count >= 5 }
+        #expect(mac.inputTraffic == [
+            .pointer(mask: 0, x: 63, y: 47), .pointer(mask: 0, x: 10, y: 20), .pointer(mask: 1, x: 10, y: 20),
+            .pointer(mask: 1, x: 30, y: 31), .pointer(mask: 0, x: 31, y: 31),
+        ])
+        await session.disconnect()
+    }
+
+    /// Onto an edge would be as bad as off one.
+    @Test func aNudgeStopsShortOfAnEdge() async throws {
+        let (session, mac) = try await connectNudging()
+        try session.point(61, 47)
+        await until("the first nudge") { mac.inputTraffic.count >= 3 }
+        try session.point(1, 20)
+        await until("the second nudge") { mac.inputTraffic.count >= 6 }
+        #expect(mac.inputTraffic == [
+            .pointer(mask: 0, x: 61, y: 47), .pointer(mask: 0, x: 59, y: 47), .pointer(mask: 0, x: 61, y: 47),
+            .pointer(mask: 0, x: 1, y: 20), .pointer(mask: 0, x: 3, y: 20), .pointer(mask: 0, x: 1, y: 20),
+        ])
+        await session.disconnect()
+    }
+
+    @Test func movesInQuickSuccessionAreNudgedOnceAtTheEnd() async throws {
+        // Long enough that no pause between the moves on a loaded machine lets a nudge in early.
+        let (session, mac) = try await connect { $0.sessionTiming.pointerNudgeDelay = .milliseconds(500) }
+        for x in stride(from: 10, through: 40, by: 2) {
+            try session.point(Double(x), 20)
+        }
+        await until("the nudge") { mac.inputTraffic.count >= 18 }
+        let traffic = mac.inputTraffic
+        #expect(traffic.suffix(2) == [.pointer(mask: 0, x: 42, y: 20), .pointer(mask: 0, x: 40, y: 20)], "\(traffic)")
+        #expect(traffic.count == 18, "\(traffic)")
+        await session.disconnect()
+    }
+
+    /// The Mac's own mouse took the pointer elsewhere: the nudge would take it back.
+    @Test func theMacsOwnMouseCallsOffANudge() async throws {
+        let (session, mac) = try await connect { $0.sessionTiming.pointerNudgeDelay = .seconds(10) }
+        let core = try #require((session as? ARDSession)?.core)
+        try session.point(10, 20)
+        #expect(core.shared.withLock { $0.restingPointer != nil })
+        mac.sendCursorPosition(x: 40, y: 30)
+        await until("the Mac's move") { core.shared.withLock { $0.cursor.remoteMoves > 0 } }
+        #expect(core.shared.withLock { $0.restingPointer == nil })
+        await session.disconnect()
+    }
+
+    /// The Mac's apps may take a move among the events of a scroll, a pinch or fingers on the Mac's
+    /// screen as the end of them.
+    @Test func aScrollAGestureOrAFingerCallsOffANudge() async throws {
+        var options = ScriptedMac.Options()
+        options.takesTouches = true
+        let (session, _) = try await connect(options) { $0.sessionTiming.pointerNudgeDelay = .seconds(10) }
+        let core = try #require((session as? ARDSession)?.core)
+        let display = try #require(session.layout.displays.first)
+        let generation = session.layout.generation
+        let position = PixelPoint(x: 10, y: 20)
+        func isNudgeDue() -> Bool { core.shared.withLock { $0.restingPointer != nil } }
+        try session.point(10, 20)
+        session.input.send(.scroll(ScrollEvent(
+            display: display.id, position: position, deltaX: 0, deltaY: -30, isPrecise: true,
+            phase: .began, momentumPhase: .none, layoutGeneration: generation
+        )))
+        #expect(!isNudgeDue())
+        try session.point(12, 20)
+        session.input.send(.gesture(GestureEvent(kind: .magnify(0.1), phase: .began, display: display.id, position: position, layoutGeneration: generation)))
+        #expect(!isNudgeDue())
+        try session.point(14, 20)
+        session.input.send(.touch(TouchEvent(display: display.id, contacts: [TouchEvent.Contact(id: 0, position: position)], layoutGeneration: generation)))
+        #expect(!isNudgeDue())
+        await session.disconnect()
+    }
+
+    /// Input sent by hand (`marionettectl`) may press a button the session does not know is down.
+    @Test func rawInputCallsOffANudge() async throws {
+        let (session, _) = try await connect { $0.sessionTiming.pointerNudgeDelay = .seconds(10) }
+        let core = try #require((session as? ARDSession)?.core)
+        try session.point(10, 20)
+        core.deliverRawInput([ClientMessage.pointerEvent(buttonMask: 1, x: 10, y: 20)])
+        #expect(core.shared.withLock { $0.restingPointer == nil })
+        await session.disconnect()
+    }
+
+    @Test func withNudgesOffNoneIsDue() async throws {
+        let (session, _) = try await connect()
+        let core = try #require((session as? ARDSession)?.core)
+        try session.point(10, 20)
+        #expect(core.shared.withLock { $0.restingPointer == nil })
+        await session.disconnect()
+    }
+
+    /// The layout comes from the Mac: a display with no room for a nudge across it is nudged along
+    /// it, and does not trap.
+    @Test func aDisplayTooNarrowToNudgeAcrossIsNudgedAlongIt() async throws {
+        var options = ScriptedMac.Options()
+        options.width = 1
+        let (session, mac) = try await connect(options) { $0.sessionTiming.pointerNudgeDelay = .seconds(10) }
+        let core = try #require((session as? ARDSession)?.core)
+        try session.point(0, 20)
+        let nudge = try #require(core.shared.withLock { $0.restingPointer?.nudge })
+        #expect(nudge.x == 0 && nudge.y != 20)
+        await until("the move") { mac.inputTraffic.count >= 1 }
+        await session.disconnect()
+    }
+
+    /// The moves on a backed-up connection collapse into the latest; the nudge follows it once the
+    /// connection clears, or the shape it led to would never come.
+    @Test func aNudgeWaitsForABackedUpConnection() async throws {
+        let (session, mac) = try await connectNudging()
+        await mac.stallViewer(true)
+        for step in 0..<3000 {
+            try session.point(Double(10 + step % 40), 20)
+        }
+        // Time for the nudge to come due while the connection is still backed up.
+        try await Task.sleep(for: Self.delay * 5)
+        await mac.stallViewer(false)
+        let last = 10 + 2999 % 40
+        await until("the nudge") {
+            mac.inputTraffic.suffix(3) == [.pointer(mask: 0, x: last, y: 20), .pointer(mask: 0, x: last + 2, y: 20), .pointer(mask: 0, x: last, y: 20)]
+        }
+        await session.disconnect()
+    }
+
+    /// Input still held from a hold that has run out goes first; a nudge never overtakes it.
+    @Test func aNudgeGoesAfterInputStillHeld() async throws {
+        let (session, mac) = try await connectNudging()
+        let core = try #require((session as? ARDSession)?.core)
+        try session.point(10, 20)
+        // As at the end of a hold, when its flush has not yet run.
+        core.shared.withLock { shared in
+            shared.heldInput.append(core.keyMessage(keysym: 0x61, isDown: true, &shared))
+        }
+        await until("the nudge") { mac.inputTraffic.count >= 4 }
+        #expect(mac.inputTraffic == [
+            .pointer(mask: 0, x: 10, y: 20), .key(keysym: 0x61, isDown: true),
+            .pointer(mask: 0, x: 12, y: 20), .pointer(mask: 0, x: 10, y: 20),
+        ])
+        await session.disconnect()
     }
 }
 

@@ -732,7 +732,9 @@ private func expected(width: Int, height: Int, generation: (Int, Int) -> Int = {
     /// holds input until then and delivers it in order.
     @Test func inputIsHeldUntilTheMacWillTakeItThenArrivesInOrder() async throws {
         let transport = ScriptedMacTransport()
-        let session = try await AppleScreenSharingBackend().connect(request(transport))
+        var backend = AppleScreenSharingBackend()
+        backend.sessionTiming.pointerNudgeDelay = nil
+        let session = try await backend.connect(request(transport))
         let mac = transport.latest
         let display = try #require(session.layout.displays.first)
         let generation = session.layout.generation

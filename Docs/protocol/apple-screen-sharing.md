@@ -361,7 +361,9 @@ mode *(captured)*.
 
 Arm at interval 0 in High Performance too: no picture comes this way there, but the Mac paces cursor
 shapes through the same gate. Armed at one pixel a second, a cursor change once came 1.8 s after the
-move that caused it; armed at 0, every change came within 20 ms.
+move that caused it; armed at 0, every change came within 20 ms. Armed at 100 ms, one of seven
+jumps between a window and the desktop brought a shape; armed at 0, three did. A change also waits
+for a mouse move; see [Cursor shapes](#cursor-shapes-0x450).
 
 ### Full quality
 
@@ -607,6 +609,30 @@ Keys are X11 keysyms in `KeyEvent` (`0x04`) or inside `0x10` blocks.
   3.8 to a Mac, right is bit 2 (mask 4) as usual.
 - For 2 s after the Mac's own mouse moves, a viewer's pointer events in shared-control mode are
   discarded ("ignore mouse move delta") *(static analysis)*.
+
+### Cursor shapes (`0x450`)
+
+A rectangle with encoding `0x450` carries the cursor's shape, in points: the rectangle's position is
+the hotspot and its size the shape's. The body is a `u32` cache id and a `u32` length, then a zlib
+stream of BGRX pixels followed by a plane of alpha. An empty body selects the shape sent earlier
+under that id.
+
+- **A new shape goes out only when the agent sees a mouse move.** On every mouse-moved or dragged
+  event, the viewer's or the Mac's own, ScreensharingAgent compares `CGSCurrentCursorSeed` with
+  the seed it last sent, and sends the cursor to the daemon if the two differ. It sends the cursor
+  at no other time except when it checks in; its cursor notification handler deals only with the
+  cursor being hidden, shown or busy *(static analysis)*.
+- The agent usually sees a move before the app under the pointer has changed the cursor for it, so
+  a shape often goes out a move late, and the shape after the last move goes out only when the
+  pointer next moves. With the pointer jumping between a Terminal window and the desktop, the shapes came
+  one jump late or not at all. Meanwhile the Mac drew the right cursor into its own pictures. At
+  rest, the viewer showed an I-beam over the desktop, an arrow over text, or a resize arrow after a
+  sweep to the right edge past a window's border. Standard mode behaved the same on a still screen.
+- **A move one point aside and back brings the shape.** Sent 0.4 s after each of 8 jumps, and
+  0.15 s after each of 20 jumps and 18 sweeps past a window's border to the right edge, it brought
+  the right shape every time. These brought none: a pointer event repeating the last position (the
+  agent drops it, see [Encrypted input](#encrypted-input-0x10)), a move of one pixel at 2x,
+  and a `FramebufferUpdateRequest`.
 
 ### Input lost after a login and around display changes
 

@@ -93,6 +93,10 @@ struct SessionTiming: Sendable {
     var encryptsInput = true
     /// Standard mode says it shows every display, as Screen Sharing.app does. Off only for experiments.
     var saysEveryDisplay = true
+    /// How long the pointer rests after a move before it is nudged so that the Mac sends the cursor
+    /// shape the move led to (see ``ARDSessionCore/schedulePointerNudge(_:)``); `nil` never nudges.
+    /// Nudged this long after each move, a macOS 27.0.1 VM sent the right shape every time.
+    var pointerNudgeDelay: Duration? = .milliseconds(150)
     /// How long the Mac may take to name the folder under a dropped drag of files. It answers
     /// within a quarter of a second when it answers at all.
     var dropAnswerLimit: Duration = .seconds(3)
@@ -146,6 +150,10 @@ final class ARDSessionCore: Sendable, InputSink {
         var keysDown: [KeyIdentity: UInt32] = [:]
         var buttonsDown: PointerButtons = []
         var lastPointer: (x: UInt16, y: UInt16) = (0, 0)
+        /// The latest move with no button down, while it waits to be nudged: where it went, where
+        /// to nudge it to, the layout it was made in, and when.
+        var restingPointer: (at: (x: UInt16, y: UInt16), nudge: (x: UInt16, y: UInt16), layoutGeneration: UInt64, movedAt: ContinuousClock.Instant)?
+        var pointerNudge: Task<Void, Never>?
         /// When the last key or pointer event was made; an encrypted event says how long before it
         /// the one before was.
         var lastInputAt: ContinuousClock.Instant?
@@ -439,15 +447,27 @@ final class ARDSessionCore: Sendable, InputSink {
                     // the pointer last was.
                     guard pointer.buttons != shared.buttonsDown else { return }
                     shared.buttonsDown = pointer.buttons
+                    shared.restingPointer = nil
                     messages.append(pointerMessage(
                         buttonMask: AppleButtonMask.encode(pointer.buttons), x: shared.lastPointer.x, y: shared.lastPointer.y, &shared
                     ))
                     break
                 }
+                let moved = position != shared.lastPointer
                 shared.lastPointer = position
                 move = pointer.buttons == shared.buttonsDown ? .pointer : nil
                 shared.buttonsDown = pointer.buttons
                 messages.append(pointerMessage(buttonMask: AppleButtonMask.encode(pointer.buttons), x: position.x, y: position.y, &shared))
+                // Not after a press or release either, even one that lands a little way off: a
+                // move between the clicks of a double click would change what it does.
+                if move == nil || !pointer.buttons.isEmpty {
+                    shared.restingPointer = nil
+                } else if moved, timing.pointerNudgeDelay != nil, !shared.cursor.isCompositedInFrames {
+                    shared.restingPointer = Self.nudge(from: position, on: pointer.display, in: shared).map {
+                        (at: position, nudge: $0, layoutGeneration: pointer.layoutGeneration, movedAt: .now)
+                    }
+                    if shared.restingPointer != nil { schedulePointerNudge(&shared) }
+                }
                 if !shared.cursor.isCompositedInFrames, let placement = shared.placements[pointer.display] {
                     // The pointer is drawn by the client, at once, where the user put it.
                     shared.cursor.position = PixelPoint(
@@ -456,6 +476,9 @@ final class ARDSessionCore: Sendable, InputSink {
                     )
                 }
             case .scroll(let scroll):
+                // No nudge among the events of a scroll, a gesture or fingers on the Mac's screen,
+                // where the Mac's apps may take a move as the end of them.
+                shared.restingPointer = nil
                 guard scroll.layoutGeneration == shared.layout.generation,
                       let position = Self.wirePosition(scroll.position, on: scroll.display, in: shared),
                       let placement = shared.placements[scroll.display]
@@ -498,12 +521,14 @@ final class ARDSessionCore: Sendable, InputSink {
                     phase: phase.rawValue, momentumPhase: momentum.rawValue, flags: scroll.isPrecise ? .continuous : []
                 ))
             case .gesture(let gesture):
+                shared.restingPointer = nil
                 guard gesture.layoutGeneration == shared.layout.generation,
                       let position = Self.wirePosition(gesture.position, on: gesture.display, in: shared)
                 else { return }
                 messages.append(contentsOf: Self.gestureMessages(gesture, x: position.x, y: position.y))
             case .touch(let touch):
                 guard shared.capabilities.touch.isAvailable else { return }
+                shared.restingPointer = nil
                 guard touch.layoutGeneration == shared.layout.generation,
                       let placement = shared.placements[touch.display],
                       let frame = shared.layout[touch.display]?.frameInDesktop
@@ -535,7 +560,11 @@ final class ARDSessionCore: Sendable, InputSink {
     }
 
     func deliverRawInput(_ messages: [Data]) {
-        guard shared.withLock({ !$0.state.isDisconnected }) else { return }
+        // Raw input may press a button this session does not know is down; no nudge follows it.
+        guard shared.withLock({ shared in
+            shared.restingPointer = nil
+            return !shared.state.isDisconnected
+        }) else { return }
         deliverInput(messages)
     }
 
@@ -553,25 +582,27 @@ final class ARDSessionCore: Sendable, InputSink {
         guard !messages.isEmpty else { return }
         let now = ContinuousClock.now
         let backlog = connection.queuedBytes
-        let sendNow: [Data] = shared.withLock { shared in
+        shared.withLock { shared in
+            let sendNow: [Data]
             if now >= shared.inputOpensAt {
                 if let move, backlog >= Self.inputBacklogLimit, let last = messages.last {
                     let other = shared.pendingMove.flatMap { $0.kind == move ? nil : $0.message }
                     shared.pendingMove = (last, move)
                     scheduleMoveFlush(&shared)
-                    return other.map { [$0] } ?? []
-                }
-                defer {
+                    sendNow = other.map { [$0] } ?? []
+                } else {
+                    sendNow = shared.heldInput + (shared.pendingMove.map { [$0.message] } ?? []) + messages
                     shared.heldInput.removeAll()
                     shared.pendingMove = nil
                 }
-                return shared.heldInput + (shared.pendingMove.map { [$0.message] } ?? []) + messages
+            } else {
+                shared.heldInput.append(contentsOf: messages)
+                scheduleInputFlush(&shared)
+                sendNow = []
             }
-            shared.heldInput.append(contentsOf: messages)
-            scheduleInputFlush(&shared)
-            return []
+            // Inside the lock, as everything that sends input is, so that a nudge cannot overtake it.
+            for message in sendNow { connection.send(message) }
         }
-        for message in sendNow { connection.send(message) }
     }
 
     /// Holds input around a display change until `instant`, replacing the hold of an earlier one.
@@ -618,18 +649,17 @@ final class ARDSessionCore: Sendable, InputSink {
     }
 
     private func flushHeldInput() {
-        let held: [Data] = shared.withLock { shared in
+        shared.withLock { shared in
             shared.inputFlush = nil
-            guard !shared.state.isDisconnected else { return [] }
+            guard !shared.state.isDisconnected else { return }
             // The hold may have been extended meanwhile.
             if ContinuousClock.now < shared.inputOpensAt {
                 if !shared.heldInput.isEmpty { scheduleInputFlush(&shared) }
-                return []
+                return
             }
-            defer { shared.heldInput.removeAll() }
-            return shared.heldInput
+            for message in shared.heldInput { connection.send(message) }
+            shared.heldInput.removeAll()
         }
-        for message in held { connection.send(message) }
     }
 
     /// The Mac's pointer moved without this viewer: the pointer is drawn there, and the viewer's
@@ -639,12 +669,89 @@ final class ARDSessionCore: Sendable, InputSink {
             // The Mac reports this viewer's own moves too, once they have taken effect.
             guard (x, y) != shared.lastPointer else { return nil }
             shared.lastPointer = (x, y)
+            shared.restingPointer = nil
             let scale = shared.placements.values.first?.serverScale ?? 1
             shared.cursor.position = PixelPoint(x: Double(x) * scale, y: Double(y) * scale)
             shared.cursor.remoteMoves &+= 1
             return shared.cursor
         }
         if let state { cursorUpdates.send(state) }
+    }
+
+    /// Moves the Mac's pointer a point aside and straight back once it has rested after a move, so
+    /// that the Mac sends the cursor shape the move led to.
+    ///
+    /// A Mac's agent looks for a new cursor shape only when it sees a mouse move, and it sees each
+    /// move before the app under the pointer has changed the cursor for it. Without a further move,
+    /// the shape the last move of a gesture led to never reaches the viewer, which goes on drawing
+    /// the one before (a resize arrow over a text view, say).
+    func schedulePointerNudge(_ shared: inout Shared) {
+        guard shared.pointerNudge == nil, let delay = timing.pointerNudgeDelay else { return }
+        shared.pointerNudge = Task { [weak self] in
+            var due = ContinuousClock.now + delay
+            while true {
+                try? await ContinuousClock().sleep(until: due)
+                guard let self else { return }
+                let later: ContinuousClock.Instant? = self.shared.withLock { shared in
+                    guard let rest = shared.restingPointer, !Task.isCancelled else {
+                        shared.pointerNudge = nil
+                        return nil
+                    }
+                    // A newer move put the deadline back.
+                    if rest.movedAt + delay > .now { return rest.movedAt + delay }
+                    // A backed-up connection has moves waiting; the nudge follows them once it clears,
+                    // or the shape the last of them leads to never comes.
+                    if !shared.state.isDisconnected, shared.pendingMove != nil || self.connection.queuedBytes >= Self.inputBacklogLimit {
+                        return .now + delay
+                    }
+                    shared.restingPointer = nil
+                    shared.pointerNudge = nil
+                    guard !shared.state.isDisconnected, !shared.isSuspended, shared.controlMode != .observe, shared.buttonsDown.isEmpty,
+                          rest.layoutGeneration == shared.layout.generation, shared.lastPointer == rest.at
+                    else { return nil }
+                    let nudge = [
+                        self.pointerMessage(buttonMask: 0, x: rest.nudge.x, y: rest.nudge.y, &shared),
+                        self.pointerMessage(buttonMask: 0, x: rest.at.x, y: rest.at.y, &shared),
+                    ]
+                    // Inside the lock, so that a newer move cannot go out before the move back. Input
+                    // still held goes first, even once the hold is over and its flush has yet to run.
+                    if ContinuousClock.now < shared.inputOpensAt || !shared.heldInput.isEmpty {
+                        shared.heldInput += nudge
+                        self.scheduleInputFlush(&shared)
+                    } else {
+                        for message in nudge { self.connection.send(message) }
+                    }
+                    return nil
+                }
+                guard let later else { return }
+                due = later
+            }
+        }
+    }
+
+    /// Where to nudge the pointer from `position`: one point along an axis on which it is not at
+    /// the display's edge, and not onto an edge, so that it neither leaves nor enters a hot corner
+    /// or an edge; `nil` where there is no such place. The Mac drops a move to where its pointer already is, and half a point is the
+    /// same place to it.
+    private static func nudge(from position: (x: UInt16, y: UInt16), on display: DisplayID, in shared: Shared) -> (x: UInt16, y: UInt16)? {
+        guard let placement = shared.placements[display], let frame = shared.layout[display]?.frameInDesktop else { return nil }
+        let point = max(1, Int((placement.scale / placement.serverScale).rounded()))
+        /// The wire positions between a display's two edges on one axis.
+        func inside(origin: Int, length: Int) -> Range<Int>? {
+            let first = Int((Double(origin) / placement.serverScale).rounded(.down))
+            let last = Int((Double(origin + length - 1) / placement.serverScale).rounded(.down))
+            // The layout is the Mac's: a display in it may be too narrow to have any.
+            guard last - first >= 2 else { return nil }
+            return first + 1..<last
+        }
+        func step(_ value: UInt16, within inside: Range<Int>?) -> UInt16? {
+            let value = Int(value)
+            guard let inside, inside.contains(value) else { return nil }
+            return [value + point, value - point].first(where: inside.contains).map { UInt16(clamping: $0) }
+        }
+        if let x = step(position.x, within: inside(origin: placement.originX, length: frame.width)) { return (x, position.y) }
+        if let y = step(position.y, within: inside(origin: placement.originY, length: frame.height)) { return (position.x, y) }
+        return nil
     }
 
     private static func wirePosition(_ position: PixelPoint, on display: DisplayID, in shared: Shared) -> (x: UInt16, y: UInt16)? {
@@ -711,6 +818,7 @@ final class ARDSessionCore: Sendable, InputSink {
     }
 
     private func releaseEverything(_ shared: inout Shared) -> [Data] {
+        shared.restingPointer = nil
         var messages = shared.keysDown.values.map { keyMessage(keysym: $0, isDown: false, &shared) }
         shared.keysDown.removeAll()
         if !shared.buttonsDown.isEmpty {
@@ -1037,6 +1145,7 @@ final class ARDSessionCore: Sendable, InputSink {
             shared.capabilities = SessionCapabilities()
             shared.inputFlush?.cancel()
             shared.moveFlush?.cancel()
+            shared.pointerNudge?.cancel()
             shared.heldInput.removeAll()
             defer {
                 shared.hubs.removeAll()
