@@ -59,7 +59,7 @@ public struct VNCBackend: RemoteDesktopBackend {
                 throw Self.failure(for: error, host: host)
             } catch {
                 if error is CancellationError || Task.isCancelled { throw .cancelled }
-                throw .unreachable(host: host, detail: String(describing: error))
+                throw .unreachable(host: host, detail: (error as? any LocalizedError)?.errorDescription ?? "")
             }
 
             if attempt == 1 { request.progress(.negotiating) }
@@ -117,7 +117,7 @@ public struct VNCBackend: RemoteDesktopBackend {
                 case .connectionFailed(let detail):
                     throw .unsupportedServer(detail: detail)
                 case .alreadyStarted, nil:
-                    throw .unsupportedServer(detail: String(describing: error))
+                    throw .unsupportedServer(detail: String(localized: "The connection couldn’t be set up.", bundle: #bundle))
                 }
             }
 

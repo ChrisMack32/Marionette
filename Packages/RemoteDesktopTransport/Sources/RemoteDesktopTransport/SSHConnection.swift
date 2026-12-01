@@ -87,7 +87,7 @@ public enum SSHConnectionError: Error, Sendable, Equatable {
     public func connectionFailure(server: Endpoint) -> ConnectionFailure {
         switch self {
         case .unreachable(.localNetworkDenied): .localNetworkDenied
-        case .unreachable(let error): .tunnelFailed(detail: String(localized: "Could not reach \(server): \(error)", bundle: #bundle))
+        case .unreachable(let error): .tunnelFailed(detail: String(localized: "Could not reach \(server): \(error.explanation)", bundle: #bundle))
         case .hostKeyRejected: .hostKeyRejected(host: server.host)
         case .authenticationFailed: .authenticationFailed(detail: String(localized: "The SSH server did not accept the login.", bundle: #bundle))
         case .cancelled: .cancelled
@@ -181,7 +181,7 @@ public final class SSHConnection: Sendable {
         } catch is CancellationError {
             throw .cancelled
         } catch {
-            throw .failed(String(describing: error))
+            throw .failed(explanation(of: error))
         }
         do {
             return try await SSHSession.connect(over: ByteStreamTransport(stream: stream), timeout: timeouts.handshake)
@@ -190,7 +190,7 @@ public final class SSHConnection: Sendable {
         } catch is CancellationError {
             throw .cancelled
         } catch {
-            throw .failed(String(localized: "The SSH handshake with \(server) failed: \(String(describing: error))", bundle: #bundle))
+            throw .failed(String(localized: "The SSH handshake with \(server) failed: \(explanation(of: error))", bundle: #bundle))
         }
     }
 
@@ -248,7 +248,7 @@ public final class SSHConnection: Sendable {
         do {
             methods = try await watchdog.guarding { try await session.authenticationMethods(for: login.username) }
         } catch {
-            throw .failed(String(localized: "The SSH server closed the connection: \(String(describing: error))", bundle: #bundle))
+            throw .failed(String(localized: "The SSH server closed the connection: \(explanation(of: error))", bundle: #bundle))
         }
         if methods.isEmpty { return ReplayableLogin.none }
 
@@ -261,7 +261,7 @@ public final class SSHConnection: Sendable {
             } catch SSHError.authenticationFailed, SSHError.unusableKey {
                 // The server does not know the key, or it could not sign: a password may still do.
             } catch {
-                throw .failed(String(localized: "SSH key login failed: \(String(describing: error))", bundle: #bundle))
+                throw .failed(String(localized: "SSH key login failed: \(explanation(of: error))", bundle: #bundle))
             }
             methods = (try? await watchdog.guarding { try await session.authenticationMethods(for: login.username) }) ?? methods
         }
@@ -283,7 +283,7 @@ public final class SSHConnection: Sendable {
                 } catch SSHError.authenticationFailed {
                     break
                 } catch {
-                    throw .failed(String(localized: "SSH key login failed: \(String(describing: error))", bundle: #bundle))
+                    throw .failed(String(localized: "SSH key login failed: \(explanation(of: error))", bundle: #bundle))
                 }
             }
             methods = (try? await watchdog.guarding { try await session.authenticationMethods(for: login.username) }) ?? methods
@@ -300,7 +300,7 @@ public final class SSHConnection: Sendable {
                 } catch SSHError.authenticationFailed {
                     previousFailure = String(localized: "The password is incorrect.", bundle: #bundle)
                 } catch {
-                    throw .failed(String(localized: "SSH password login failed: \(String(describing: error))", bundle: #bundle))
+                    throw .failed(String(localized: "SSH password login failed: \(explanation(of: error))", bundle: #bundle))
                 }
             }
             throw .authenticationFailed
@@ -351,7 +351,7 @@ public final class SSHConnection: Sendable {
         } catch SSHError.transportClosed, SSHError.disconnected {
             throw TransportError.closed
         } catch {
-            throw TransportError.tunnel(detail: String(describing: error))
+            throw TransportError.tunnel(detail: explanation(of: error))
         }
     }
 
@@ -454,7 +454,7 @@ struct SSHChannelStream: ByteStream {
     private static func map(_ error: SSHError) -> TransportError {
         switch error {
         case .transportClosed, .disconnected: .closed
-        default: .tunnel(detail: String(describing: error))
+        default: .tunnel(detail: error.explanation)
         }
     }
 }
@@ -484,5 +484,30 @@ public struct SSHTunnelTransportProvider: TransportProvider {
 
     public func openDatagramChannel(_ options: DatagramOptions) async throws -> any DatagramChannel {
         throw TransportError.unsupported(detail: String(localized: "An SSH tunnel carries streams only.", bundle: #bundle))
+    }
+}
+
+// MARK: - Wording
+
+extension SSHError {
+    /// The failure in words fit to show.
+    var explanation: String {
+        switch self {
+        case .transportClosed, .disconnected: String(localized: "The connection was closed.", bundle: #bundle)
+        case .transportFailed(let detail), .handshakeFailed(let detail), .unusableKey(let detail), .channelRefused(let detail): detail
+        case .authenticationFailed: String(localized: "The SSH server did not accept the login.", bundle: #bundle)
+        case .sftp: String(localized: "The SSH server refused the file request.", bundle: #bundle)
+        case .library(let code, let message): message.isEmpty ? String(localized: "libssh2 error \(code)", bundle: #bundle) : message
+        case .timedOut: String(localized: "The SSH server didn’t answer in time.", bundle: #bundle)
+        }
+    }
+}
+
+/// Any failure met while setting up an SSH connection, in words fit to show.
+private func explanation(of error: any Error) -> String {
+    switch error {
+    case let error as SSHError: error.explanation
+    case let error as TransportError: error.explanation
+    default: (error as? any LocalizedError)?.errorDescription ?? String(localized: "An unexpected error occurred.", bundle: #bundle)
     }
 }

@@ -611,6 +611,33 @@ private func expected(width: Int, height: Int, generation: (Int, Int) -> Int = {
         }
     }
 
+    /// A failure raised below the back end does not know the host; the failure screen names it.
+    @Test func aMacThatHangsUpDuringTheHandshakeIsNamedInTheFailure() async {
+        struct HangsUp: TransportProvider {
+            let peer = Endpoint(host: "hangs-up.test", port: 5900)
+            let isTunnelled = false
+            let supportsDatagrams = false
+            func openStream(port: UInt16) async throws -> any ByteStream {
+                let (client, server) = PipeStream.pair()
+                await server.close()
+                return client
+            }
+            func openDatagramChannel(_ options: DatagramOptions) async throws -> any DatagramChannel { throw TransportError.unsupported(detail: "") }
+        }
+        do {
+            _ = try await AppleScreenSharingBackend().connect(ConnectionRequest(
+                options: SessionOptions(mode: .require(.standard)), transport: HangsUp(), prompts: StaticPromptHandler(username: "tester", password: "s3cret")
+            ))
+            Issue.record("connected to a stream that was closed")
+        } catch {
+            guard case .unreachable(let host, _) = error else {
+                Issue.record("failed as \(error)")
+                return
+            }
+            #expect(host == "hangs-up.test")
+        }
+    }
+
     @Test func aMacThatGoesQuietDuringTheLoginTimesOut() async {
         struct Silent: TransportProvider {
             let peer = Endpoint(host: "silent.test", port: 5900)

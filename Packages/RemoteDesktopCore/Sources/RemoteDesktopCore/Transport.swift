@@ -30,6 +30,19 @@ public enum TransportError: Error, Sendable, Hashable {
     case other(detail: String)
 }
 
+extension TransportError {
+    /// The failure in words fit to show, for a back end to pass on as a failure's detail.
+    public var explanation: String {
+        switch self {
+        case .unreachable(let detail), .tunnel(let detail), .unsupported(let detail), .other(let detail): detail
+        case .timedOut: String(localized: "The connection timed out.", bundle: #bundle)
+        case .closed: String(localized: "The connection was closed.", bundle: #bundle)
+        case .localNetworkDenied: String(localized: "Local network access is off.", bundle: #bundle)
+        case .addressInUse(let port): String(localized: "Port \(port) is in use on this device.", bundle: #bundle)
+        }
+    }
+}
+
 /// A reliable, ordered byte stream (TCP, or an SSH channel).
 public protocol ByteStream: Sendable {
     /// Waits for data. Returns between 1 and `maxLength` bytes, or `nil` at end of stream.

@@ -942,7 +942,8 @@ final class ARDSessionCore: Sendable, InputSink {
         case .pictureLoss(let leg):
             note("leg \(leg): packets lost; asked the Mac for a picture to restart from")
         case .failed(let error):
-            finish(.connectionLost(detail: String(localized: "media stream: \(error)", bundle: #bundle)))
+            note("media stream failed: \(error)")
+            finish(.connectionLost(detail: error.explanation))
         }
     }
 
@@ -1307,7 +1308,7 @@ final class ARDSessionCore: Sendable, InputSink {
     static func disconnectReason(for error: ARDError) -> DisconnectReason {
         switch error {
         case .closedByPeer: .remoteClosed(detail: nil)
-        case .transport(let transport): .connectionLost(detail: String(describing: transport))
+        case .transport(let transport): .connectionLost(detail: transport.explanation)
         case .cancelled: .userInitiated
         case .protocolViolation(let detail): .protocolViolation(detail: detail)
         case .refused(let reason): .remoteClosed(detail: reason)

@@ -6,6 +6,7 @@
     "Plain VNC does not encrypt the session." : {},
     "Port %u is in use on this device." : {},
     "Screen" : {},
+    "The connection couldn’t be set up." : {},
     "The connection did not survive the app being in the background." : {},
     "The password was not accepted." : {},
     "The server closed the connection." : {},

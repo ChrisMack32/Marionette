@@ -109,6 +109,14 @@ public struct AppleScreenSharingBackend: RemoteDesktopBackend {
     }
 
     public func connect(_ request: ConnectionRequest) async throws(ConnectionFailure) -> any RemoteSession {
+        do {
+            return try await establish(request)
+        } catch {
+            throw error.withHost(request.transport.peer.host)
+        }
+    }
+
+    private func establish(_ request: ConnectionRequest) async throws(ConnectionFailure) -> any RemoteSession {
         let transport = request.transport
         let host = transport.peer.host
         var previousFailure: String?
@@ -304,7 +312,7 @@ public struct AppleScreenSharingBackend: RemoteDesktopBackend {
                 }
             } catch {
                 await session.disconnect()
-                throw error.withHost(host)
+                throw error
             }
             if Task.isCancelled {
                 await session.disconnect()
@@ -570,7 +578,7 @@ public struct AppleScreenSharingBackend: RemoteDesktopBackend {
 }
 
 extension ConnectionFailure {
-    /// Fills in the host for failures raised below the layer that knows it.
+    /// Fills in the host for failures raised below the layer that knows it, which leave it empty.
     func withHost(_ host: String) -> ConnectionFailure {
         if case .unreachable("", let detail) = self { return .unreachable(host: host, detail: detail) }
         return self

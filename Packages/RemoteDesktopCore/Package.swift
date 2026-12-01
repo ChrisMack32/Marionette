@@ -14,7 +14,7 @@ let package = Package(
         .library(name: "RemoteDesktopConformance", targets: ["RemoteDesktopConformance"]),
     ],
     targets: [
-        .target(name: "RemoteDesktopCore"),
+        .target(name: "RemoteDesktopCore", resources: [.process("Resources")]),
         .target(name: "RemoteDesktopSimulated", dependencies: ["RemoteDesktopCore"], resources: [.process("Resources")]),
         .target(name: "RemoteDesktopConformance", dependencies: ["RemoteDesktopCore"]),
         .testTarget(

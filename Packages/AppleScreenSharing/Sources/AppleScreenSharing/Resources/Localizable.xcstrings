@@ -9,7 +9,6 @@
     "Display %lld" : {},
     "Mac Screen Sharing" : {},
     "Marionette" : {},
-    "media stream: %@" : {},
     "Port %u is in use on this device." : {},
     "The computer accepted the password but could not prove it is the Mac it claims to be. It may not be the computer you meant to reach." : {},
     "The computer isn’t a Mac with Screen Sharing (it speaks RFB %@)." : {},

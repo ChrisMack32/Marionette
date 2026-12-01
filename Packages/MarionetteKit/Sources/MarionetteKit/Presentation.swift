@@ -103,6 +103,8 @@ extension ConnectionFailure {
 
     public var message: String {
         switch self {
+        case .unreachable(let host, let detail) where host.isEmpty:
+            String(localized: "The computer didn’t respond. Check that it’s awake, on the network, and has Screen Sharing turned on.\(Self.suffix(detail))", bundle: #bundle)
         case .unreachable(let host, let detail):
             String(localized: "“\(host)” didn’t respond. Check that it’s awake, on the network, and has Screen Sharing turned on.\(Self.suffix(detail))", bundle: #bundle)
         case .timedOut(let phase):
@@ -115,6 +117,8 @@ extension ConnectionFailure {
             String(localized: "The connection was stopped because the identity of “\(host)” wasn’t trusted.", bundle: #bundle)
         case .localNetworkDenied:
             Self.localNetworkMessage
+        case .tunnelFailed(let detail) where detail.isEmpty:
+            String(localized: "The SSH tunnel couldn’t be set up.", bundle: #bundle)
         case .tunnelFailed(let detail):
             String(localized: "The SSH tunnel couldn’t be set up. \(detail)", bundle: #bundle)
         case .unsupportedServer(let detail), .otherProtocol(let detail):
@@ -124,7 +128,7 @@ extension ConnectionFailure {
         case .busy(let detail):
             detail
         case .protocolViolation(let detail):
-            String(localized: "The computer sent something Marionette didn’t expect. \(detail)", bundle: #bundle)
+            Self.unexpectedMessage(detail)
         case .serverNotAuthenticated(let detail), .identityUnverifiable(let detail):
             detail
         case .notEncrypted(let detail):
@@ -152,6 +156,13 @@ extension ConnectionFailure {
 
     /// Said wherever the system's local network permission is what stopped a connection.
     public static let localNetworkMessage = String(localized: "Marionette needs local network access. You can turn it on in Settings.", bundle: #bundle)
+
+    /// Said when a computer broke the protocol, with what it did when that is known.
+    fileprivate static func unexpectedMessage(_ detail: String) -> String {
+        detail.isEmpty
+            ? String(localized: "The computer sent something Marionette didn’t expect.", bundle: #bundle)
+            : String(localized: "The computer sent something Marionette didn’t expect. \(detail)", bundle: #bundle)
+    }
 
     private static func suffix(_ detail: String) -> String {
         detail.isEmpty ? "" : " (\(detail))"
@@ -265,10 +276,11 @@ extension DisconnectReason {
     public var message: String {
         switch self {
         case .userInitiated: ""
-        case .remoteClosed(let detail): detail ?? String(localized: "Someone at the computer ended screen sharing, or it logged out or shut down.", bundle: #bundle)
+        case .remoteClosed(let detail?) where !detail.isEmpty: detail
+        case .remoteClosed: String(localized: "Someone at the computer ended screen sharing, or it logged out or shut down.", bundle: #bundle)
         case .connectionLost(let detail): detail.isEmpty ? String(localized: "The network connection to the computer was interrupted.", bundle: #bundle) : detail
         case .mediaStalled: String(localized: "Video from the computer stopped arriving and couldn’t be restarted.", bundle: #bundle)
-        case .protocolViolation(let detail): String(localized: "The computer sent something Marionette didn’t expect. \(detail)", bundle: #bundle)
+        case .protocolViolation(let detail): ConnectionFailure.unexpectedMessage(detail)
         }
     }
 }
