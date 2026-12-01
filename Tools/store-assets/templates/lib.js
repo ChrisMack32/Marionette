@@ -29,7 +29,7 @@
 
     /// The app icon as one flat SVG, composed from the layers of AppIcon.icon so that it follows
     /// the app's. icon.json gives the order (front to back: control, front strings, laptop and its
-    /// screen, back string) and the colours. Reading the layers needs Chrome's
+    /// screen with the sheen over it, back string) and the colours. Reading the layers needs Chrome's
     /// --allow-file-access-from-files; without it the icon is left out.
     function iconSVG() {
         const layer = (name, fill, opacity = 1) => {
@@ -50,6 +50,7 @@
   ${layer("Back String", "#ffffff", 0.75)}
   ${layer("Laptop", "#ffffff")}
   ${layer("Screen", "#80102a")}
+  ${layer("Screen Glare", "#ffffff")}
   ${layer("Front Strings", "#ffffff")}
   ${layer("Control", "#ffffff")}
 </g>
