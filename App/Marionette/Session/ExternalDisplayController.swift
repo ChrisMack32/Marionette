@@ -137,7 +137,7 @@ struct ExternalDisplayContent: View {
         GeometryReader { proxy in
             ZStack {
                 Color.black
-                ScreenHDRReader { controller.screenHDRChanged($0, inWindow: false) }
+                ScreenHDRReader { showsHDR, _ in controller.screenHDRChanged(showsHDR, inWindow: false) }
                 if let session = controller.session, session.externalDisplay != nil {
                     DisplaySurface(renderer: session.externalRenderer)
                     // A monitor is looked at from across a desk or a room.
@@ -162,7 +162,7 @@ struct DisplayWindowContent: View {
         GeometryReader { proxy in
             ZStack {
                 Color.black
-                ScreenHDRReader { controller.screenHDRChanged($0, inWindow: true) }
+                ScreenHDRReader { showsHDR, _ in controller.screenHDRChanged(showsHDR, inWindow: true) }
                 if let session = controller.session, controller.isWindow, session.externalDisplay != nil {
                     DisplaySurface(renderer: session.externalRenderer)
                         .accessibilityElement()

@@ -50,7 +50,7 @@ struct RemoteDisplayStage: View {
                 scale: displayScale
             )
             ZStack {
-                ScreenHDRReader { session.windowScreenChanged(showsHDR: $0 || launchOptions.isHDRScreenOverride) }
+                ScreenHDRReader { session.windowScreenChanged(showsHDR: $0 || launchOptions.isHDRScreenOverride, screen: $1) }
                 if session.externalDisplayMode == .externalOnly {
                     ExternalOnlyTrackpad(session: session)
                 } else {
@@ -232,7 +232,7 @@ struct StagePaneProbe: ViewModifier {
 
     func body(content: Content) -> some View {
         content.background {
-            ScreenHDRReader { session.windowScreenChanged(showsHDR: $0 || launchOptions.isHDRScreenOverride) }
+            ScreenHDRReader { session.windowScreenChanged(showsHDR: $0 || launchOptions.isHDRScreenOverride, screen: $1) }
             GeometryReader { proxy in
                 let insets = proxy.safeAreaInsets
                 let size = CGSize(

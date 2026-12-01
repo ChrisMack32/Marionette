@@ -232,6 +232,33 @@ import Testing
         model.disconnect()
     }
 
+    /// An iPhone Duo opened into the laptop pose: the whole inner screen first, the pane above the
+    /// fold once the fold is reported.
+    @Test func aPaneOnANewScreenIsSizedForOnlyOnceItHasSettled() async throws {
+        var fixture = try Fixture()
+        fixture.computer.display = .fitToDevice
+        let model = fixture.makeModel()
+        let (outer, inner) = (NSObject(), NSObject())
+        model.windowScreenChanged(showsHDR: false, screen: ObjectIdentifier(outer))
+        model.stageLayoutChanged(size: CGSize(width: 466, height: 678), safeArea: .zero, deviceScale: 3)
+        model.start()
+        try await waitUntil { model.phase == .connected && model.selectedDisplay?.kind == .virtual && !model.isDisplayReconfiguring }
+        let mac = try #require(fixture.backend.sessions.last)
+        let asked = mac.requestedDisplays.count
+        model.stageLayoutChanged(size: CGSize(width: 669, height: 951), safeArea: .zero, deviceScale: 3)
+        model.windowScreenChanged(showsHDR: false, screen: ObjectIdentifier(inner))
+        // Past the debounce, with most of the wait after a change of screen still to run.
+        try await Task.sleep(for: .milliseconds(450))
+        #expect(mac.requestedDisplays.count == asked, "the whole inner screen was asked for")
+        model.stageLayoutChanged(size: CGSize(width: 669, height: 455), safeArea: .zero, deviceScale: 3)
+        await model.waitUntilPaneIsSizedFor(answered: true)
+        let sent = mac.requestedDisplays.dropFirst(asked).compactMap(\.first?.pointSize)
+        #expect(sent.count == 1, "\(sent)")
+        #expect(sent.allSatisfy { $0.width > $0.height }, "only the pane above the fold")
+        withExtendedLifetime((outer, inner)) {}
+        model.disconnect()
+    }
+
     @Test func thePaneChangingWhileInactiveResizesNothingUntilTheAppIsBack() async throws {
         var fixture = try Fixture()
         fixture.computer.display = .fitToDevice

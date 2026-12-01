@@ -4,10 +4,11 @@
 import SwiftUI
 import UIKit
 
-/// Reports whether the screen its window is on can show HDR: when it appears, and again whenever
-/// the window may have moved to another screen (Stage Manager on an extended display).
+/// Reports the screen its window is on and whether it can show HDR: when it appears, and again
+/// whenever the window may have moved to another screen (Stage Manager on an extended display, an
+/// iPhone Duo opened or closed).
 struct ScreenHDRReader: UIViewRepresentable {
-    let changed: (Bool) -> Void
+    let changed: (_ showsHDR: Bool, _ screen: ObjectIdentifier) -> Void
 
     func makeUIView(context: Context) -> ReaderView {
         let view = ReaderView()
@@ -22,7 +23,7 @@ struct ScreenHDRReader: UIViewRepresentable {
     }
 
     final class ReaderView: UIView {
-        var changed: ((Bool) -> Void)?
+        var changed: ((Bool, ObjectIdentifier) -> Void)?
         private var reported: Bool?
 
         override init(frame: CGRect) {
@@ -59,7 +60,7 @@ struct ScreenHDRReader: UIViewRepresentable {
                 print("marionette: screen \(Int(screen.bounds.width)) × \(Int(screen.bounds.height)) pt, \(window?.windowScene?.session.role.rawValue ?? "no scene"): EDR headroom \(screen.potentialEDRHeadroom) potential, \(screen.currentEDRHeadroom) now")
             }
             reported = showsHDR
-            changed?(showsHDR)
+            changed?(showsHDR, ObjectIdentifier(screen))
         }
 
         /// What each screen says about HDR goes to the console with the back end's trace.

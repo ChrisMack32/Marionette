@@ -193,6 +193,10 @@ public final class SessionModel: Identifiable {
     @ObservationIgnored private var isActive = true
     /// The pane changed while the app was not active; it is looked at again on return.
     @ObservationIgnored private var paneChangedWhileInactive = false
+    /// The screen the session's window was last reported on.
+    @ObservationIgnored private var windowScreen: ObjectIdentifier?
+    /// When the session's window last moved to another screen, by the injected clock.
+    @ObservationIgnored private var windowMovedAt: Double?
     /// A reconnect waiting for the app to return to the foreground: the attempts used so far.
     @ObservationIgnored private var heldReconnect: Int?
     /// Until this uptime, just back from the background, a dropped connection is dialled again at
@@ -1368,8 +1372,14 @@ public final class SessionModel: Identifiable {
     }
 
     /// The session's window is on a screen that can show HDR, or not: reported when the window
-    /// appears and whenever it moves to another screen (Stage Manager on an extended display).
-    public func windowScreenChanged(showsHDR: Bool) {
+    /// appears and whenever it may have moved to another screen (Stage Manager on an extended
+    /// display, an iPhone Duo opened or closed). `screen` identifies the screen for as long as the
+    /// window is on it, when the caller can tell.
+    public func windowScreenChanged(showsHDR: Bool, screen: ObjectIdentifier? = nil) {
+        if let screen {
+            if let windowScreen, windowScreen != screen { windowMovedToAnotherScreen() }
+            windowScreen = screen
+        }
         isWindowScreenKnown = true
         guard showsHDR != windowScreenShowsHDR else { return }
         windowScreenShowsHDR = showsHDR
@@ -1380,6 +1390,19 @@ public final class SessionModel: Identifiable {
     public var isShowingHDR: Bool {
         layout.displays.contains(where: \.isHDR)
     }
+
+    /// The pane is sized for no sooner than ``screenChangeSettleTime`` after a move to another screen.
+    private func windowMovedToAnotherScreen() {
+        windowMovedAt = dependencies.clock.uptime
+        paneChanged()
+    }
+
+    /// How long after the window moves to another screen its pane is first sized for. Opened from
+    /// closed into the laptop pose, an iPhone Duo shows the whole inner screen first and reports
+    /// the fold 0.3 to 0.45 s later (iOS 27.2 simulator), longer than ``VirtualDisplaySizer``'s
+    /// debounce: without the wait the Mac makes a display for the whole screen, then one for the
+    /// pane above the fold.
+    static let screenChangeSettleTime = 1.0
 
     /// Suspends until the pane's newest size has been asked for, or found to need no asking; with
     /// `answered`, also until every display request made has been answered or dropped. For tests.
@@ -1399,7 +1422,8 @@ public final class SessionModel: Identifiable {
         let clock = dependencies.clock
         sizer?.paneChanged(to: stagePane, deviceScale: stagePaneScale, at: clock.uptime)
         sizerTask?.cancel()
-        guard let deadline = sizer?.nextDeadline else { return }
+        guard var deadline = sizer?.nextDeadline else { return }
+        if let windowMovedAt { deadline = max(deadline, windowMovedAt + Self.screenChangeSettleTime) }
         sizerTask = Task { [weak self] in
             try? await clock.sleep(for: .seconds(max(0, deadline - clock.uptime)))
             guard let self, !Task.isCancelled, let configuration = self.session?.capabilities.displayConfiguration.value else { return }
