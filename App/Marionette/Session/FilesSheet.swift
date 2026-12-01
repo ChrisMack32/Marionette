@@ -281,12 +281,14 @@ private struct FileBrowser: View {
                     .disabled(!browser.canGoUp)
                     .accessibilityIdentifier("files-up")
             }
-            ToolbarItemGroup(placement: .bottomBar) {
+            ToolbarItem(placement: .bottomBar) {
                 Button("Send File", systemImage: "square.and.arrow.up", action: onSend)
                     .labelStyle(.titleAndIcon)
                     .accessibilityIdentifier("files-send")
-                Spacer()
-                if session.files.isSignedIn {
+            }
+            if session.files.isSignedIn {
+                ToolbarSpacer(.flexible, placement: .bottomBar)
+                ToolbarItem(placement: .bottomBar) {
                     Button("Sign Out") { session.files.signOut() }
                 }
             }

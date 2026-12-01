@@ -62,15 +62,16 @@ struct SSHKeysView: View {
             .navigationTitle("SSH Keys")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
                 ToolbarItem(placement: .primaryAction) {
                     Menu("Add Key", systemImage: "plus") {
                         Button("New Key", systemImage: "key") { start(.new) }
                         Button("Import Existing Key", systemImage: "square.and.arrow.down") { start(.importing) }
                     }
                     .accessibilityIdentifier("add-ssh-key")
+                }
+                ToolbarSpacer(.fixed, placement: .primaryAction)
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
                 }
             }
             .sheet(item: $form, onDismiss: reload) { model in
