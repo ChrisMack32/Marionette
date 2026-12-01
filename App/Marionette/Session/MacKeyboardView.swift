@@ -11,13 +11,13 @@ import MarionetteKit
 /// session model's modifier state.
 struct MacKeyboardView: View {
     let session: SessionModel
+    /// The rows to draw, as the deck's layout chose them for the height it has.
+    let layout: MacKeyboardLayout
 
-    private let spacing: CGFloat = 4
+    private let spacing = DeckLayout.keySpacing
 
     var body: some View {
         GeometryReader { proxy in
-            // Drops the function row when there is not the height for six rows of usable keys.
-            let layout = proxy.size.height >= 250 ? MacKeyboardLayout.ansi : MacKeyboardLayout.ansiCompact
             let unit = max(1, (proxy.size.width + spacing) / layout.unitWidth)
             let weights = layout.rows.reduce(0) { $0 + $1.heightFactor }
             let rowUnit = max(1, (proxy.size.height - spacing * CGFloat(layout.rows.count - 1)) / weights)
@@ -29,7 +29,7 @@ struct MacKeyboardView: View {
                                 .frame(width: max(1, unit * key.width - spacing))
                         }
                     }
-                    .frame(height: min(54, rowUnit * row.heightFactor))
+                    .frame(height: min(DeckLayout.maximumRowHeight, rowUnit * row.heightFactor))
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

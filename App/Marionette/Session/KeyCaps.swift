@@ -6,19 +6,33 @@ import RemoteDesktopInteraction
 import SwiftUI
 import MarionetteKit
 
+/// What kind of key a key cap is, which decides its colour.
+enum KeyTone {
+    /// Letters, digits, punctuation.
+    case character
+    /// Modifiers and the other keys that do not type anything.
+    case control
+    /// A modifier that is latched or locked.
+    case active
+
+    func fill(isPressed: Bool, in colorScheme: ColorScheme) -> Color {
+        let dark = colorScheme == .dark
+        switch (self, isPressed) {
+        case (.active, _): return .prominentFill
+        case (.character, false): return dark ? Color(white: 0.42) : .white
+        case (.character, true): return dark ? Color(white: 0.30) : Color(white: 0.72)
+        case (.control, false): return dark ? Color(white: 0.28) : Color(white: 0.70)
+        case (.control, true): return dark ? Color(white: 0.42) : .white
+        }
+    }
+}
+
 /// One key of an on-screen keyboard. A key cap is content, so it is an opaque surface, never glass.
 ///
 /// Reports press and release separately: the remote machine sees the key held while the finger is
 /// down and does its own key repeat.
 struct KeyCap<Label: View>: View {
-    enum Tone {
-        /// Letters, digits, punctuation.
-        case character
-        /// Modifiers and the other keys that do not type anything.
-        case control
-        /// A modifier that is latched or locked.
-        case active
-    }
+    typealias Tone = KeyTone
 
     var tone: Tone = .control
     let accessibilityName: String
@@ -34,7 +48,7 @@ struct KeyCap<Label: View>: View {
         label
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .foregroundStyle(tone == .active ? Color.white : Color.primary)
-            .background(fill, in: .rect(cornerRadius: 6))
+            .background(tone.fill(isPressed: isPressed, in: colorScheme), in: .rect(cornerRadius: 6))
             .shadow(color: .black.opacity(colorScheme == .dark ? 0 : 0.25), radius: 0, y: 1)
             .contentShape(.rect)
             .onLongPressGesture(minimumDuration: .infinity, maximumDistance: 44, perform: {}, onPressingChanged: { pressing in
@@ -58,16 +72,20 @@ struct KeyCap<Label: View>: View {
                 onRelease()
             }
     }
+}
 
-    private var fill: Color {
-        let dark = colorScheme == .dark
-        switch (tone, isPressed) {
-        case (.active, _): return .prominentFill
-        case (.character, false): return dark ? Color(white: 0.42) : .white
-        case (.character, true): return dark ? Color(white: 0.30) : Color(white: 0.72)
-        case (.control, false): return dark ? Color(white: 0.28) : Color(white: 0.70)
-        case (.control, true): return dark ? Color(white: 0.42) : .white
-        }
+/// A button among the keys that acts on the deck rather than typing: it looks like a key that does
+/// not type.
+struct KeyCapButtonStyle: ButtonStyle {
+    @Environment(\.colorScheme) private var colorScheme
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .foregroundStyle(Color.primary)
+            .background(KeyTone.control.fill(isPressed: configuration.isPressed, in: colorScheme), in: .rect(cornerRadius: 6))
+            .shadow(color: .black.opacity(colorScheme == .dark ? 0 : 0.25), radius: 0, y: 1)
+            .contentShape(.rect)
     }
 }
 

@@ -161,6 +161,8 @@ public final class SessionModel: Identifiable {
     @ObservationIgnored private var directTouch: DirectTouchInterpreter?
     @ObservationIgnored private var stageTrackpad = TrackpadInterpreter(zoomAnchor: .touchCentroid)
     @ObservationIgnored private var deckTrackpad = TrackpadInterpreter(zoomAnchor: .pointer)
+    /// Which of the deck's touches are the trackpad's while the Mac keyboard is up.
+    @ObservationIgnored private var deckTracker = DeckTrackpadTracker()
     @ObservationIgnored private var heldButtons: PointerButtons = []
     /// The input settings read when the session opened (scroll direction, pointer speed).
     @ObservationIgnored private let inputPreferences: SessionPreferences
@@ -1546,16 +1548,47 @@ public final class SessionModel: Identifiable {
     // MARK: Touch input
 
     /// Feeds one platform touch event (all of its touches together) to the right interpreter.
-    public func handleTouches(_ samples: [TouchSample], on surface: TouchSurface) {
+    ///
+    /// Touches on the deck are in the coordinates of its surface, as ``DeckLayout`` gives them, and
+    /// are judged by what was last given to ``setDeckLayout(_:showsKeys:)``. `hitTested`: the deck's
+    /// view was given these touches because ``deckTrackpadClaims(_:)`` claimed each where it landed,
+    /// so a new finger is the trackpad's even if that claim has lapsed since.
+    public func handleTouches(_ samples: [TouchSample], on surface: TouchSurface, hitTested: Bool = false) {
+        var samples = samples
+        if surface == .deck {
+            samples = deckTracker.admit(samples, tapSlop: inputPreferences.gestureConfiguration.tapSlop, hitTested: hitTested)
+            if uiState.deckTrackpadGrowth != deckTracker.growth { uiState.deckTrackpadGrowth = deckTracker.growth }
+            guard !samples.isEmpty else { return }
+        }
         if samples.contains(where: { $0.phase == .began }) { screenTouched() }
         // Touches the system took away let go of a held button, but not by the person's choice.
         if samples.contains(where: { $0.phase == .cancelled }) { fileDrags.inputWillBeReleased(everything: false) }
         run(on: surface) { interpreter, context in interpreter.handle(samples, context: &context) }
     }
 
+    /// What the deck under the finger shows: where its keys are and which parts of its surface beside
+    /// them are trackpad, or, without keys, the trackpad alone.
+    ///
+    /// The deck says so with every touch it asks about or hands over, not when it is laid out.
+    /// Folding the device replaces one deck with another, the one going away may be the last to be
+    /// laid out, and for a moment the deck can show keys before ``SessionUIState/deckSurface`` does.
+    public func setDeckLayout(_ layout: DeckLayout, showsKeys: Bool) {
+        deckTracker.regions = layout.trackpadRegions
+        deckTracker.keys = layout.keys
+        deckTracker.showsKeys = showsKeys
+    }
+
+    /// Whether a finger landing at `point` of the deck's surface is the trackpad's: anywhere while
+    /// the deck shows the trackpad alone or it has grown over the keys, otherwise only beside the keys.
+    public func deckTrackpadClaims(_ point: ViewPoint) -> Bool {
+        deckTracker.claims(point)
+    }
+
     /// Abandons gestures in progress, releasing any button they hold.
     public func cancelGestures() {
         fileDrags.inputWillBeReleased(everything: false)
+        deckTracker.reset()
+        if uiState.deckTrackpadGrowth != 0 { uiState.deckTrackpadGrowth = 0 }
         for surface in [TouchSurface.stage, .deck] {
             run(on: surface) { interpreter, context in interpreter.cancel(context: &context) }
         }

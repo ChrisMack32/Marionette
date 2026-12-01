@@ -53,7 +53,9 @@ public enum InputPanel: String, Sendable, Hashable, Codable, CaseIterable {
 
 /// What the input deck draws.
 public enum DeckSurface: Sendable, Hashable {
+    /// The trackpad alone.
     case trackpad
+    /// The Mac keyboard, with a trackpad in whatever room the keys leave beside them.
     case keyboard
 }
 
@@ -249,6 +251,10 @@ public final class SessionUIState {
     /// True while the layout has given the deck a pane of its own (a device folded like a laptop).
     /// Reported by the view layer; it is a fact about the device's pose, not a user choice.
     public internal(set) var isDeckDocked = false
+    /// How far the trackpad beside the Mac keyboard has grown over the keys, from 0 to 1: it rises
+    /// as a finger on it nears the keys, is 1 from when the finger reaches them, and falls back to 0
+    /// when the last finger lifts.
+    public internal(set) var deckTrackpadGrowth = 0.0
     /// The user chose full screen: no bars and no system overlays. Kept across sessions.
     public internal(set) var isFullScreen: Bool
     /// The app's window is smaller than the screen (iPad). A session in a window is always shown
@@ -281,8 +287,8 @@ public final class SessionUIState {
         zoomMode = viewport.mode
     }
 
-    /// What the deck draws, if anything. Folded like a laptop the lower pane is always in use: a
-    /// keyboard while the picture is touched directly, a trackpad in trackpad mode.
+    /// What the deck draws, if anything. Folded like a laptop the lower pane is always in use, by
+    /// the trackpad unless the keyboard control chose a keyboard.
     public var deckSurface: DeckSurface? {
         if isDeckDocked { return inputPanel.docked == .trackpad ? .trackpad : .keyboard }
         // The password field brings the system keyboard up; the deck makes way and comes back.

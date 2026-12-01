@@ -167,4 +167,47 @@ private extension [InteractionEffect] {
         #expect(rig.log.changesViewport)
         #expect(rig.log.gestures.isEmpty)
     }
+
+    /// The deck's trackpad is the room beside its keys or the whole deck, and grows from one to the
+    /// other under a finger: only how the fingers move may count, not where on the surface they are.
+    @Test(arguments: [ViewVector(dx: 700, dy: 40), ViewVector(dx: -90, dy: 2500)])
+    func aStrokeGivesTheSameEventsWhereverOnTheSurfaceItIsMade(offset: ViewVector) {
+        func events(shiftedBy shift: ViewVector) -> [InputEvent] {
+            var rig = Rig(macTrackpad())
+            func at(_ id: Int, _ phase: TouchSample.Phase, _ x: Double, _ y: Double, _ time: Double) -> TouchSample {
+                sample(id, phase, x + shift.dx, y + shift.dy, time)
+            }
+            // A move, a tap, a two-finger scroll, a pinch and a three-finger swipe.
+            rig.send([at(0, .began, 100, 150, 0)])
+            for step in 1...10 { rig.send([at(0, .moved, 100 + Double(step) * 6, 150 - Double(step) * 3, Double(step) * 0.01)]) }
+            rig.send([at(0, .ended, 160, 120, 0.12)])
+            rig.send([at(0, .began, 160, 120, 1)])
+            rig.send([at(0, .ended, 160, 120, 1.05)])
+            rig.runTimers(until: 2)
+            rig.send([at(0, .began, 100, 150, 3), at(1, .began, 160, 150, 3)])
+            for step in 1...8 {
+                let y = 150 + Double(step) * 5
+                rig.send([at(0, .moved, 100, y, 3 + Double(step) * 0.01), at(1, .moved, 160, y, 3 + Double(step) * 0.01)])
+            }
+            rig.send([at(0, .ended, 100, 190, 3.5), at(1, .ended, 160, 190, 3.5)])
+            rig.runTimers(until: 6)
+            rig.send([at(0, .began, 100, 150, 7), at(1, .began, 200, 150, 7.01)])
+            rig.send([at(0, .moved, 80, 150, 7.05), at(1, .moved, 220, 150, 7.05)])
+            rig.send([at(0, .ended, 80, 150, 7.2), at(1, .ended, 220, 150, 7.21)])
+            rig.runTimers(until: 9)
+            rig.send([at(0, .began, 100, 150, 10), at(1, .began, 150, 150, 10), at(2, .began, 200, 150, 10)])
+            for step in 1...8 {
+                let x = Double(step) * 12
+                rig.send([at(0, .moved, 100 + x, 150, 10 + Double(step) * 0.01), at(1, .moved, 150 + x, 150, 10 + Double(step) * 0.01), at(2, .moved, 200 + x, 150, 10 + Double(step) * 0.01)])
+            }
+            rig.send([at(0, .ended, 196, 150, 10.2), at(1, .ended, 246, 150, 10.2), at(2, .ended, 296, 150, 10.2)])
+            rig.runTimers(until: 12)
+            return rig.log.inputs
+        }
+        let plain = events(shiftedBy: .zero)
+        #expect(plain.contains { if case .scroll = $0 { true } else { false } })
+        #expect(plain.contains { if case .gesture = $0 { true } else { false } })
+        #expect(plain.contains { if case .key = $0 { true } else { false } })
+        #expect(events(shiftedBy: offset) == plain)
+    }
 }

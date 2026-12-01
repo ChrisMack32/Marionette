@@ -42,7 +42,8 @@ mode, and works with any VNC server as a fallback.
   transfer; shares the clipboard on request or automatically.
 - **Input.** Touch or Mac-style trackpad, with magnify, rotate, smart zoom, swipe and momentum scrolling
   passed through as real trackpad gestures; a hardware keyboard, mouse, trackpad or Apple Pencil; a
-  keyboard bar with modifiers and function keys; a full Mac keyboard below the fold on iPhone Duo.
+  keyboard bar with modifiers and function keys; a full Mac keyboard with a trackpad beside its keys,
+  below the fold on iPhone Duo.
 - **Displays.** Fits the remote display to the device, shows a second display in its own window on
   iPad, and drives an external monitor (mirrored, external only, or both displays).
 - **Discovery.** Finds Macs and SSH servers nearby with Bonjour; passwords and keys stay in the keychain.

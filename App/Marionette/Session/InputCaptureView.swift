@@ -24,6 +24,13 @@ struct InputCapture: UIViewRepresentable {
     /// UI tests read what was sent from the view's accessibility value. Nobody else may: it holds
     /// what was last typed.
     var reportsDiagnostics = false
+    /// The deck only: where its keys and trackpad are, in the view's coordinates.
+    var deckLayout: DeckLayout?
+    /// The deck only: it shows the Mac keyboard, not the trackpad alone.
+    var deckShowsKeys = false
+    /// The deck only: the parts of the view that are trackpad while no finger is down, in the view's
+    /// coordinates. Each is an element of its own for VoiceOver and UI tests.
+    var trackpadFrames: [CGRect] = []
 
     func makeUIView(context: Context) -> InputCaptureView {
         InputCaptureView(surface: surface)
@@ -34,6 +41,9 @@ struct InputCapture: UIViewRepresentable {
         view.accessibilityLabel = accessibilityLabel
         view.accessibilityHint = accessibilityHint.isEmpty ? nil : accessibilityHint
         view.reportsDiagnostics = reportsDiagnostics
+        view.deckLayout = deckLayout
+        view.deckShowsKeys = deckShowsKeys
+        view.trackpadFrames = trackpadFrames
         // Read so that this view is refreshed when the status changes; the value itself is computed
         // on demand in the view.
         _ = session.statusLine
@@ -48,7 +58,10 @@ struct InputCapture: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ view: InputCaptureView, coordinator: ()) {
-        view.session?.releaseAllInput()
+        // The deck goes when it is hidden or the device folds, and what was down on it was let go of
+        // when that was decided. Its view goes only after the animation that takes it away: a cancel
+        // here would cut short whatever has been started since, and drop what its keys latched.
+        if view.surface == .stage { view.session?.releaseAllInput() }
         view.session = nil
     }
 }
@@ -60,8 +73,18 @@ final class InputCaptureView: UIView, UIKeyInput, UIPointerInteractionDelegate {
         }
     }
 
-    private let surface: SessionModel.TouchSurface
+    fileprivate let surface: SessionModel.TouchSurface
     var reportsDiagnostics = false
+    var deckLayout: DeckLayout?
+    var deckShowsKeys = false
+    var trackpadFrames: [CGRect] = [] {
+        didSet {
+            guard surface == .deck, trackpadFrames != oldValue else { return }
+            trackpadElements = nil
+            UIAccessibility.post(notification: .layoutChanged, argument: nil)
+        }
+    }
+    private var trackpadElements: [UIAccessibilityElement]?
     private var touchIDs: [UITouch: Int] = [:]
     private var nextTouchID = 0
     private var wantsKeyboardFocus = false
@@ -81,14 +104,13 @@ final class InputCaptureView: UIView, UIKeyInput, UIPointerInteractionDelegate {
         super.init(frame: .zero)
         isMultipleTouchEnabled = true
         backgroundColor = .clear
-        isAccessibilityElement = true
         // VoiceOver users operate the remote machine by touching through, as with any canvas.
         accessibilityTraits = .allowsDirectInteraction
         // The whole screen is the picture: feeling for the controls must not click on the Mac. The
         // trackpad below is a surface of its own and is touched at once, like the real thing.
         if surface == .stage { accessibilityDirectTouchOptions = .requiresActivation }
-        accessibilityIdentifier = surface == .stage ? "remote-display" : "deck-trackpad"
         if surface == .stage {
+            accessibilityIdentifier = "remote-display"
             let center = NotificationCenter.default
             center.addObserver(self, selector: #selector(keyboardFrameChanged(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
             center.addObserver(self, selector: #selector(keyboardFrameChanged(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
@@ -103,6 +125,52 @@ final class InputCaptureView: UIView, UIKeyInput, UIPointerInteractionDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) is not used")
+    }
+
+    // MARK: The deck's trackpad
+
+    // The deck's view lies over the whole deck, keys included, and stays where it is: a finger that
+    // is down keeps its view and its coordinates when the trackpad grows over the keys, and fingers
+    // that land where the keys were join it. Which points are trackpad at any moment is the model's
+    // to say; the rest fall through to the keys underneath.
+    //
+    // The model is told what this deck shows with each touch, here and in `forward`. Folding the
+    // device swaps one deck for another, and whichever was laid out last is not always the one
+    // under the finger.
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard super.point(inside: point, with: event) else { return false }
+        guard surface == .deck else { return true }
+        guard let session, let deckLayout else { return false }
+        session.setDeckLayout(deckLayout, showsKeys: deckShowsKeys)
+        return session.deckTrackpadClaims(ViewPoint(point))
+    }
+
+    // The deck's view covers the keys too, so it is not an element itself: each part of it that is
+    // trackpad is one, with the view's label and hint.
+
+    override var isAccessibilityElement: Bool {
+        get { surface == .stage }
+        set {}
+    }
+
+    override var accessibilityElements: [Any]? {
+        get {
+            guard surface == .deck else { return super.accessibilityElements }
+            if let trackpadElements { return trackpadElements }
+            let elements = trackpadFrames.map { frame in
+                let element = UIAccessibilityElement(accessibilityContainer: self)
+                element.accessibilityFrameInContainerSpace = frame
+                element.accessibilityLabel = accessibilityLabel
+                element.accessibilityHint = accessibilityHint
+                element.accessibilityTraits = .allowsDirectInteraction
+                element.accessibilityIdentifier = "deck-trackpad"
+                return element
+            }
+            trackpadElements = elements
+            return elements
+        }
+        set {}
     }
 
     /// The connection status and, for UI tests only, the zoom and a tally of what has been sent.
@@ -167,7 +235,8 @@ final class InputCaptureView: UIView, UIKeyInput, UIPointerInteractionDelegate {
             }
         }
         guard !samples.isEmpty else { return }
-        session?.handleTouches(samples.sorted { $0.id < $1.id }, on: surface)
+        if surface == .deck, let deckLayout { session?.setDeckLayout(deckLayout, showsKeys: deckShowsKeys) }
+        session?.handleTouches(samples.sorted { $0.id < $1.id }, on: surface, hitTested: surface == .deck)
     }
 
     private static func buttons(_ mask: UIEvent.ButtonMask) -> PointerButtons {

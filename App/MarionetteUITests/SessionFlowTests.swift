@@ -611,7 +611,11 @@ final class SessionFlowTests: XCTestCase {
 
         app.showInputPanel("Mac Keyboard")
         let command = app.element("mac-keyboard").descendants(matching: .any).matching(identifier: "modifier-command").firstMatch
-        command.waitToExist().tap()
+        command.waitToExist()
+        // Whatever trackpad the keys leave room for lies beside them, never over one.
+        let beside = app.element("deck-trackpad")
+        if beside.exists { XCTAssertFalse(beside.frame.intersects(app.element("mac-key-a").frame)) }
+        command.tap()
         XCTAssertEqual(command.value as? String, "On for the next key")
         command.tap()
         XCTAssertEqual(command.value as? String, "Locked")
@@ -641,13 +645,20 @@ final class SessionFlowTests: XCTestCase {
         let panel = app.buttons["input-panel"].waitToExist()
         panel.tap()
         app.element("mac-keyboard").waitToExist()
-        XCTAssertFalse(app.element("deck-trackpad").exists)
         // The pointer control is about the picture alone.
         app.buttons["toggle-input-mode"].tap()
         XCTAssertTrue(app.waitForRemoteDisplay(containing: "trackpad mode"))
         XCTAssertTrue(app.element("mac-keyboard").exists)
         panel.tap()
+        XCTAssertTrue(app.element("mac-keyboard").waitForNonExistence(timeout: 5))
         app.element("deck-trackpad").waitToExist()
+        // The trackpad's own button brings the keys back, as the keyboard control does.
+        app.buttons["show-mac-keyboard"].waitToExist().tap()
+        app.element("mac-keyboard").waitToExist()
+        XCTAssertEqual(panel.value as? String, "Mac Keyboard")
+        XCTAssertFalse(app.buttons["show-mac-keyboard"].exists)
+        panel.tap()
+        XCTAssertTrue(app.element("mac-keyboard").waitForNonExistence(timeout: 5))
         // A long press lists all four; the two the pane cannot hold cannot be chosen.
         panel.press(forDuration: 1.0)
         let system = app.buttons["System Keyboard"].firstMatch.waitToExist()
@@ -656,5 +667,56 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["Mac Keyboard"].firstMatch.isEnabled)
         app.buttons["Mac Keyboard"].firstMatch.tap()
         app.element("mac-keyboard").waitToExist()
+    }
+
+    /// On its side an iPhone's deck is short and wide, and gives a column beside the keys to the
+    /// trackpad; an iPad's has a band under them.
+    @MainActor
+    func testTheTrackpadBesideTheMacKeyboardGrowsOverTheKeysWhileAFingerCrossesThem() throws {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = XCUIApplication.marionette(autoConnect: true)
+        app.remoteDisplay.waitToExist()
+        XCTAssertTrue(app.waitForRemoteDisplay(containing: "High Performance"))
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            let before = app.remoteDisplay.value as? String ?? ""
+            XCUIDevice.shared.orientation = .landscapeLeft
+            var rotated = false
+            for _ in 0..<40 where !rotated {
+                rotated = (app.remoteDisplay.value as? String ?? before) != before
+                if !rotated { Thread.sleep(forTimeInterval: 0.5) }
+            }
+            try XCTSkipUnless(rotated, "the interface did not rotate to landscape on this device")
+        }
+
+        app.showInputPanel("Mac Keyboard")
+        let keyboard = app.element("mac-keyboard").waitToExist()
+        let trackpad = app.element("deck-trackpad").waitToExist()
+        XCTAssertFalse(trackpad.frame.intersects(app.element("mac-key-a").frame), "the trackpad is beside the keys")
+        trackpad.tap()
+        XCTAssertTrue(app.waitForRemoteDisplay(containing: "1 clicks"))
+        app.element("mac-key-a").tap()
+        XCTAssertTrue(app.waitForRemoteDisplay(containing: "typed “a”"))
+
+        // From the trackpad into the keys and up again there: the pointer goes with the finger, and
+        // no key is pressed where it lifts.
+        let start = trackpad.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: app.element("mac-key-g").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)))
+        XCTAssertTrue(app.waitForRemoteDisplay(containing: "typed “a”,"), "\(app.remoteDisplay.value ?? "")")
+        XCTAssertTrue(app.waitForRemoteDisplay(containing: " 1 clicks"), "\(app.remoteDisplay.value ?? "")")
+        // With the finger up the keys are keys again.
+        app.element("mac-key-g").tap()
+        XCTAssertTrue(app.waitForRemoteDisplay(containing: "typed “ag”"), "\(app.remoteDisplay.value ?? "")")
+
+        let panel = app.buttons["input-panel"]
+        app.buttons["expand-trackpad"].waitToExist().tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(panel.value as? String, "Trackpad")
+        // The trackpad alone is the whole deck, and its button is where the other was.
+        app.element("deck-trackpad").waitToExist().tap()
+        XCTAssertTrue(app.waitForRemoteDisplay(containing: "2 clicks"))
+        app.buttons["show-mac-keyboard"].waitToExist().tap()
+        app.element("mac-keyboard").waitToExist()
+        XCTAssertEqual(panel.value as? String, "Mac Keyboard")
+        XCTAssertTrue(app.waitForRemoteDisplay(containing: "typed “ag”,"), "\(app.remoteDisplay.value ?? "")")
     }
 }

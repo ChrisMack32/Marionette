@@ -211,7 +211,8 @@ struct ControlStrip: View {
         .disabled(!session.acceptsInput)
     }
 
-    private static func symbol(for panel: InputPanel) -> String {
+    /// The glyph for a panel, here and on the deck's own button.
+    static func symbol(for panel: InputPanel) -> String {
         switch panel {
         case .trackpad: "rectangle.and.hand.point.up.left"
         case .deckKeyboard: "command.square"
