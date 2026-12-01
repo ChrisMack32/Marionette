@@ -24,7 +24,7 @@ struct InputDeck: View {
     private var isDocked: Bool { fold.pose == .docked }
 
     var body: some View {
-        let surface = session.uiState.deckSurface
+        let surface = isDocked ? session.uiState.deckSurface : session.shownDeckSurface
         GeometryReader { proxy in
             Group {
                 if isDocked {
@@ -43,7 +43,9 @@ struct InputDeck: View {
                 }
             }
             .animation(reduceMotion ? nil : .snappy, value: surface != nil)
-            .onChange(of: isDocked || surface == nil, initial: true) { _, clear in
+            // Out of the way only while the session is not live, the deck keeps its room, so that the
+            // picture does not move there and back around a reconnection.
+            .onChange(of: isDocked || session.uiState.deckSurface == nil, initial: true) { _, clear in
                 if clear { session.setDeckOverlap(0) }
             }
         }

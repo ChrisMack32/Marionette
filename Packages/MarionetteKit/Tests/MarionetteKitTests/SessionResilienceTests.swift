@@ -40,6 +40,20 @@ import Testing
         model.disconnect()
     }
 
+    /// The card that says the session is reconnecting, and its Disconnect button, would be under the keys.
+    @Test func theDeckStandsAsideWhileTheSessionReconnects() async throws {
+        var stuck = fastScenario()
+        stuck.phaseDelay = .seconds(600)
+        let fixture = try Fixture([fastScenario(), stuck])
+        let model = try await fixture.connectedModel()
+        model.setInputPanel(.deckKeyboard)
+        #expect(model.shownDeckSurface == .keyboard)
+        fixture.backend.sessions[0].simulateDisconnect(.connectionLost(detail: ""))
+        try await waitUntil { if case .reconnecting = model.phase { true } else { false } }
+        #expect(model.shownDeckSurface == nil)
+        model.disconnect()
+    }
+
     @Test func theDelaysGrowToACapAndAreJittered() {
         let policy = ReconnectionPolicy(attempts: 6, initialDelay: .seconds(1), maximumDelay: .seconds(8), jitter: 0.5)
         #expect((1...6).map { policy.delay(beforeAttempt: $0, random: 0) } == [.seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(8), .seconds(8)])

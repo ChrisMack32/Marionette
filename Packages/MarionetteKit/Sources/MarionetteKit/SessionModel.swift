@@ -345,6 +345,14 @@ public final class SessionModel: Identifiable {
     /// Whether input can be sent right now.
     public var acceptsInput: Bool { phase == .connected && !computer.observeOnly }
 
+    /// What the input deck draws over the stage now: ``SessionUIState/deckSurface`` while the
+    /// session is live. While it reconnects or has ended, the card that says so and its buttons sit
+    /// in the middle of the stage, where the deck would cover them. (Folded like a laptop the deck
+    /// has a pane of its own and draws ``SessionUIState/deckSurface`` throughout.)
+    public var shownDeckSurface: DeckSurface? {
+        phase == .connected ? uiState.deckSurface : nil
+    }
+
     // MARK: Connection life cycle
 
     /// Starts connecting. Called once by the session store when the session is opened.
