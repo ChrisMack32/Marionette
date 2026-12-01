@@ -85,8 +85,8 @@ private struct DeckPanel: View {
                         TrackpadSurface().placed(at: region)
                     }
                     // Faded out, the keys stay: one that is held when the trackpad grows over it is
-                    // let go by its own finger. They cannot be touched there, under the trackpad.
-                    MacKeyboardView(session: session, layout: layout.keyboard)
+                    // let go by its own finger. The deck's capture view reads all touches on them.
+                    MacKeyboardView(session: session, layout: layout)
                         .placed(at: layout.keys)
                         .opacity(1 - growth)
                         .accessibilityHidden(growth >= 1)

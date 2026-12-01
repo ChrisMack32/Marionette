@@ -163,8 +163,8 @@ public final class SessionModel: Identifiable {
     @ObservationIgnored private var directTouch: DirectTouchInterpreter?
     @ObservationIgnored private var stageTrackpad = TrackpadInterpreter(zoomAnchor: .touchCentroid)
     @ObservationIgnored private var deckTrackpad = TrackpadInterpreter(zoomAnchor: .pointer)
-    /// Which of the deck's touches are the trackpad's while the Mac keyboard is up.
-    @ObservationIgnored private var deckTracker = DeckTrackpadTracker()
+    /// Which of the deck's touches type and which are the trackpad's while the Mac keyboard is up.
+    @ObservationIgnored private var deckTouches = DeckTouchRecognizer()
     @ObservationIgnored private var heldButtons: PointerButtons = []
     /// The input settings read when the session opened (scroll direction, pointer speed).
     @ObservationIgnored private let inputPreferences: SessionPreferences
@@ -1594,12 +1594,33 @@ public final class SessionModel: Identifiable {
     /// view was given these touches because ``deckTrackpadClaims(_:)`` claimed each where it landed,
     /// so a new finger is the trackpad's even if that claim has lapsed since.
     public func handleTouches(_ samples: [TouchSample], on surface: TouchSurface, hitTested: Bool = false) {
-        var samples = samples
         if surface == .deck {
-            samples = deckTracker.admit(samples, tapSlop: inputPreferences.gestureConfiguration.tapSlop, hitTested: hitTested)
-            if uiState.deckTrackpadGrowth != deckTracker.growth { uiState.deckTrackpadGrowth = deckTracker.growth }
-            guard !samples.isEmpty else { return }
+            let effects = deckTouches.admit(samples, tapSlop: inputPreferences.gestureConfiguration.tapSlop, hitTested: hitTested)
+            if samples.contains(where: { $0.phase == .began }) { screenTouched() }
+            apply(effects)
+            return
         }
+        runTouches(samples, on: surface)
+    }
+
+    /// Carries out what the deck's touches came to: keys for the remote machine, touches for the
+    /// deck's trackpad.
+    private func apply(_ effects: [DeckTouchRecognizer.Effect]) {
+        for effect in effects {
+            switch effect {
+            case .trackpad(let samples): runTouches(samples, on: .deck)
+            case .keyDown(let key): keyDown(key.key)
+            case .keyUp(let key): keyUp(key.key)
+            case .modifierTapped(let key):
+                if case .modifier(let modifier) = key.role { tapModifier(modifier, side: key.modifierSide) }
+            }
+        }
+        if uiState.deckTrackpadGrowth != deckTouches.growth { uiState.deckTrackpadGrowth = deckTouches.growth }
+        if uiState.deckPressedKeys != deckTouches.pressedKeys { uiState.deckPressedKeys = deckTouches.pressedKeys }
+        scheduleTimer()
+    }
+
+    private func runTouches(_ samples: [TouchSample], on surface: TouchSurface) {
         if samples.contains(where: { $0.phase == .began }) { screenTouched() }
         // Touches the system took away let go of a held button, but not by the person's choice.
         if samples.contains(where: { $0.phase == .cancelled }) { fileDrags.inputWillBeReleased(everything: false) }
@@ -1613,22 +1634,27 @@ public final class SessionModel: Identifiable {
     /// Folding the device replaces one deck with another, the one going away may be the last to be
     /// laid out, and for a moment the deck can show keys before ``SessionUIState/deckSurface`` does.
     public func setDeckLayout(_ layout: DeckLayout, showsKeys: Bool) {
-        deckTracker.regions = layout.trackpadRegions
-        deckTracker.keys = layout.keys
-        deckTracker.showsKeys = showsKeys
+        deckTouches.regions = layout.trackpadRegions
+        deckTouches.keys = layout.keys
+        deckTouches.keyFrames = layout.keyFrames
+        deckTouches.keyUnit = layout.keyUnit
+        deckTouches.showsKeys = showsKeys
+        deckTouches.acceptsKeys = acceptsInput
     }
 
     /// Whether a finger landing at `point` of the deck's surface is the trackpad's: anywhere while
     /// the deck shows the trackpad alone or it has grown over the keys, otherwise only beside the keys.
     public func deckTrackpadClaims(_ point: ViewPoint) -> Bool {
-        deckTracker.claims(point)
+        deckTouches.claims(point)
     }
 
     /// Abandons gestures in progress, releasing any button they hold.
     public func cancelGestures() {
         fileDrags.inputWillBeReleased(everything: false)
-        deckTracker.reset()
+        let keyUps = deckTouches.reset()
+        for case .keyUp(let key) in keyUps { keyUp(key.key) }
         if uiState.deckTrackpadGrowth != 0 { uiState.deckTrackpadGrowth = 0 }
+        if !uiState.deckPressedKeys.isEmpty { uiState.deckPressedKeys = [] }
         for surface in [TouchSurface.stage, .deck] {
             run(on: surface) { interpreter, context in interpreter.cancel(context: &context) }
         }
@@ -1793,7 +1819,7 @@ public final class SessionModel: Identifiable {
     }
 
     private var nextGestureDeadline: Double? {
-        [touchInterpreter.nextDeadline, stageTrackpad.nextDeadline, deckTrackpad.nextDeadline].compactMap(\.self).min()
+        [touchInterpreter.nextDeadline, stageTrackpad.nextDeadline, deckTrackpad.nextDeadline, deckTouches.nextDeadline].compactMap(\.self).min()
     }
 
     private func scheduleTimer() {
@@ -1812,6 +1838,9 @@ public final class SessionModel: Identifiable {
                     guard let due = interpreter.nextDeadline, due <= now else { return [] }
                     return interpreter.advance(to: now, context: &context)
                 }
+            }
+            if let due = self.deckTouches.nextDeadline, due <= now {
+                self.apply(self.deckTouches.advance(to: now))
             }
         }
     }

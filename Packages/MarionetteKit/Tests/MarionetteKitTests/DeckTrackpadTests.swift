@@ -123,133 +123,315 @@ private func cell(of layout: DeckLayout) -> (width: Double, height: Double) {
     }
 }
 
-@Suite struct DeckTrackpadTrackerTests {
-    /// A band 40 points tall under keys that end at y = 300.
-    private func tracker() -> DeckTrackpadTracker {
-        var tracker = DeckTrackpadTracker()
-        tracker.showsKeys = true
-        tracker.keys = ViewRect(x: 4, y: 4, width: 600, height: 296)
-        tracker.regions = [ViewRect(x: 0, y: 304, width: 608, height: 40)]
-        return tracker
+@Suite struct DeckTouchRecognizerTests {
+    /// The deck of an iPhone Duo folded like a laptop: bands above and below the keys.
+    private let layout = DeckLayout(in: ViewSize(width: 657, height: 420))
+
+    private func recognizer(showsKeys: Bool = true) -> DeckTouchRecognizer {
+        var recognizer = DeckTouchRecognizer()
+        recognizer.regions = layout.trackpadRegions
+        recognizer.keys = layout.keys
+        recognizer.keyFrames = layout.keyFrames
+        recognizer.keyUnit = layout.keyUnit
+        recognizer.showsKeys = showsKeys
+        return recognizer
     }
 
-    private func sample(_ phase: TouchSample.Phase, _ x: Double, _ y: Double, finger id: Int = 1) -> TouchSample {
-        TouchSample(id: id, phase: phase, location: ViewPoint(x: x, y: y), timestamp: 0)
+    private func frame(_ id: String) -> ViewRect {
+        layout.keyFrames.first { $0.key.id == id }!.frame
     }
 
-    private func admit(_ tracker: inout DeckTrackpadTracker, _ samples: TouchSample..., hitTested: Bool = false) -> [TouchSample] {
-        tracker.admit(samples, tapSlop: 10, hitTested: hitTested)
+    private func on(_ id: String, dx: Double = 0, dy: Double = 0) -> ViewPoint {
+        frame(id).center + ViewVector(dx: dx, dy: dy)
     }
 
-    @Test func aTouchThatBeginsOnTheKeysIsNotTheTrackpads() {
-        var tracker = tracker()
-        #expect(!tracker.claims(ViewPoint(x: 100, y: 100)))
-        #expect(tracker.claims(ViewPoint(x: 100, y: 320)))
-        #expect(admit(&tracker, sample(.began, 100, 100)).isEmpty)
-        #expect(admit(&tracker, sample(.moved, 100, 120)).isEmpty)
-        #expect(admit(&tracker, sample(.ended, 100, 120)).isEmpty)
-        #expect(!tracker.isTracking)
+    private func sample(_ phase: TouchSample.Phase, _ point: ViewPoint, at time: Double, finger id: Int = 1) -> TouchSample {
+        TouchSample(id: id, phase: phase, location: point, timestamp: time)
     }
 
-    @Test func aFingerNearingTheKeysGrowsTheTrackpadAndReachingThemKeepsItGrown() {
-        var tracker = tracker()
-        #expect(admit(&tracker, sample(.began, 100, 330)).count == 1)
-        #expect(admit(&tracker, sample(.moved, 130, 330)).count == 1)
-        #expect(tracker.growth == 0, "along the band, well clear of the keys")
-        _ = admit(&tracker, sample(.moved, 140, 306))
-        #expect(tracker.growth == 0.5, "half way through the approach")
-        _ = admit(&tracker, sample(.moved, 140, 330))
-        #expect(tracker.growth == 0, "and back again before reaching them")
-        _ = admit(&tracker, sample(.moved, 150, 300))
-        #expect(tracker.growth == 1)
-        #expect(tracker.claims(ViewPoint(x: 300, y: 50)), "the whole deck is the trackpad now")
-        _ = admit(&tracker, sample(.moved, 150, 335))
-        #expect(tracker.growth == 1, "it stays grown wherever the finger goes")
-        #expect(admit(&tracker, sample(.moved, 200, 100)).count == 1)
+    private func send(_ recognizer: inout DeckTouchRecognizer, _ samples: TouchSample...) -> [DeckTouchRecognizer.Effect] {
+        recognizer.admit(samples, tapSlop: 10, hitTested: true)
     }
 
-    @Test func aTapBesideTheKeysDoesNotGrowIt() {
-        var tracker = tracker()
-        _ = admit(&tracker, sample(.began, 100, 306))
-        _ = admit(&tracker, sample(.moved, 103, 305))
-        #expect(tracker.growth == 0)
-        #expect(admit(&tracker, sample(.ended, 103, 305)).count == 1)
-        #expect(!tracker.claims(ViewPoint(x: 300, y: 50)))
+    /// The keys among `effects`, as "down a", "up a" and "tap leftCommand".
+    private func keys(_ effects: [DeckTouchRecognizer.Effect]) -> [String] {
+        effects.compactMap { effect in
+            switch effect {
+            case .keyDown(let key): "down \(key.id)"
+            case .keyUp(let key): "up \(key.id)"
+            case .modifierTapped(let key): "tap \(key.id)"
+            case .trackpad: nil
+            }
+        }
     }
 
-    @Test func onceGrownAFingerAnywhereJoinsUntilTheLastOneLifts() {
-        var tracker = tracker()
-        _ = admit(&tracker, sample(.began, 100, 330))
-        _ = admit(&tracker, sample(.moved, 100, 250))
-        #expect(admit(&tracker, sample(.began, 400, 60, finger: 2)).count == 1, "where a key was")
-        #expect(admit(&tracker, sample(.moved, 100, 240, finger: 1), sample(.moved, 400, 50, finger: 2)).count == 2)
-        _ = admit(&tracker, sample(.ended, 100, 240, finger: 1))
-        #expect(tracker.growth == 1, "one finger is still down")
-        _ = admit(&tracker, sample(.ended, 400, 50, finger: 2))
-        #expect(tracker.growth == 0)
-        #expect(!tracker.claims(ViewPoint(x: 400, y: 60)))
+    private func trackpad(_ effects: [DeckTouchRecognizer.Effect]) -> [TouchSample] {
+        effects.flatMap { effect -> [TouchSample] in
+            if case .trackpad(let samples) = effect { samples } else { [] }
+        }
     }
 
-    @Test func cancelledTouchesShrinkItBack() {
-        var tracker = tracker()
-        _ = admit(&tracker, sample(.began, 100, 330))
-        _ = admit(&tracker, sample(.moved, 100, 250))
-        #expect(admit(&tracker, sample(.cancelled, 100, 250)).count == 1)
-        #expect(tracker.growth == 0 && !tracker.isTracking)
+    // MARK: Typing
+
+    @Test func aKeyGoesDownAndUpWhenItsFingerLifts() {
+        var deck = recognizer()
+        #expect(send(&deck, sample(.began, on("a"), at: 0)).isEmpty, "nothing is sent while it could still be the trackpad")
+        #expect(deck.pressedKeys == ["a"])
+        #expect(keys(send(&deck, sample(.ended, on("a"), at: 0.1))) == ["down a", "up a"])
+        #expect(deck.pressedKeys.isEmpty)
     }
 
-    @Test func afterAResetWhatTheFingersGoOnToDoIsDropped() {
-        var tracker = tracker()
-        _ = admit(&tracker, sample(.began, 100, 330))
-        _ = admit(&tracker, sample(.moved, 100, 250))
-        tracker.reset()
-        #expect(tracker.growth == 0)
-        #expect(admit(&tracker, sample(.moved, 100, 240)).isEmpty)
-        #expect(admit(&tracker, sample(.ended, 100, 240)).isEmpty)
+    @Test func aFingerThatWobblesOnItsKeyStillTypesIt() {
+        var deck = recognizer()
+        _ = send(&deck, sample(.began, on("a"), at: 0))
+        #expect(send(&deck, sample(.moved, on("a", dx: 8, dy: 6), at: 0.05)).isEmpty)
+        #expect(keys(send(&deck, sample(.ended, on("a", dx: 8, dy: 6), at: 0.1))) == ["down a", "up a"])
     }
 
-    @Test func aFingerLeavingTheBandAwayFromTheKeysJustKeepsTracking() {
-        var tracker = tracker()
-        _ = admit(&tracker, sample(.began, 100, 330))
-        #expect(admit(&tracker, sample(.moved, 100, 400)).count == 1, "past the bottom of the deck")
-        #expect(tracker.growth == 0)
+    @Test func aFingerHeldStillHoldsItsKeyAndStaysAKey() {
+        var deck = recognizer()
+        _ = send(&deck, sample(.began, on("a"), at: 0))
+        #expect(deck.nextDeadline == DeckTouchRecognizer.holdDelay)
+        #expect(deck.advance(to: 0.2).isEmpty)
+        #expect(keys(deck.advance(to: 0.3)) == ["down a"])
+        #expect(deck.nextDeadline == nil)
+        let slid = send(&deck, sample(.moved, on("a", dx: 120), at: 0.5))
+        #expect(slid.isEmpty, "a key that is held does not become the trackpad")
+        #expect(deck.growth == 0)
+        #expect(keys(send(&deck, sample(.ended, on("a", dx: 120), at: 0.6))) == ["up a"])
     }
 
-    @Test func withNoRoomBesideTheKeysNothingIsTheTrackpadsUntilTheDeckShowsItAlone() {
-        var tracker = tracker()
-        tracker.regions = []
-        #expect(!tracker.claims(ViewPoint(x: 100, y: 320)))
-        #expect(admit(&tracker, sample(.began, 100, 320)).isEmpty)
-        tracker.showsKeys = false
-        #expect(tracker.claims(ViewPoint(x: 100, y: 100)))
-        #expect(admit(&tracker, sample(.began, 100, 100)).count == 1)
-        _ = admit(&tracker, sample(.moved, 100, 200))
-        #expect(tracker.growth == 0, "the trackpad alone has nothing to grow over")
+    @Test func overlappingKeysGoDownInTheOrderTheyWereTouched() {
+        var deck = recognizer()
+        _ = send(&deck, sample(.began, on("a"), at: 0, finger: 1))
+        _ = send(&deck, sample(.began, on("s"), at: 0.05, finger: 2))
+        #expect(keys(send(&deck, sample(.ended, on("s"), at: 0.08, finger: 2))) == ["down a", "down s", "up s"])
+        #expect(keys(send(&deck, sample(.ended, on("a"), at: 0.1, finger: 1))) == ["up a"])
     }
 
-    @Test func aFingerThatLiftsTakesItsApproachWithIt() {
-        var tracker = tracker()
-        _ = admit(&tracker, sample(.began, 100, 330, finger: 1))
-        _ = admit(&tracker, sample(.began, 300, 330, finger: 2))
-        _ = admit(&tracker, sample(.moved, 320, 330, finger: 2))
-        _ = admit(&tracker, sample(.moved, 320, 306, finger: 2))
-        #expect(tracker.growth == 0.5)
-        _ = admit(&tracker, sample(.ended, 320, 306, finger: 2))
-        #expect(tracker.growth == 0, "the finger still down is well clear of the keys")
-        #expect(!tracker.claims(ViewPoint(x: 300, y: 50)))
+    @Test func aModifierHeldWhileALetterIsTappedGoesFirst() {
+        var deck = recognizer()
+        _ = send(&deck, sample(.began, on("leftCommand"), at: 0, finger: 1))
+        #expect(deck.nextDeadline == nil, "a modifier latches on a tap; it is never held")
+        _ = send(&deck, sample(.began, on("c"), at: 0.4, finger: 2))
+        #expect(keys(send(&deck, sample(.ended, on("c"), at: 0.45, finger: 2))) == ["tap leftCommand", "down c", "up c"])
+        #expect(keys(send(&deck, sample(.ended, on("leftCommand"), at: 0.5, finger: 1))).isEmpty)
+    }
+
+    @Test func aModifierTappedAloneLatchesWhenItLifts() {
+        var deck = recognizer()
+        _ = send(&deck, sample(.began, on("leftShift"), at: 0))
+        #expect(keys(send(&deck, sample(.ended, on("leftShift"), at: 0.1))) == ["tap leftShift"])
+    }
+
+    @Test func aTouchBetweenTwoKeysTypesNothing() {
+        var deck = recognizer()
+        let gap = ViewPoint(x: frame("a").maxX + DeckLayout.keySpacing / 2, y: frame("a").midY)
+        _ = send(&deck, sample(.began, gap, at: 0))
+        #expect(send(&deck, sample(.ended, gap, at: 0.1)).isEmpty)
+    }
+
+    @Test func aCancelledTouchOnAKeyTypesNothingAndAResetLetsHeldKeysGo() {
+        var deck = recognizer()
+        _ = send(&deck, sample(.began, on("a"), at: 0, finger: 1))
+        #expect(send(&deck, sample(.cancelled, on("a"), at: 0.1, finger: 1)).isEmpty)
+        _ = send(&deck, sample(.began, on("b"), at: 1, finger: 2))
+        _ = deck.advance(to: 1.3)
+        #expect(keys(deck.reset()) == ["up b"])
+        #expect(send(&deck, sample(.ended, on("b"), at: 1.5, finger: 2)).isEmpty)
+    }
+
+    // MARK: The trackpad from the keys
+
+    @Test func aFingerThatSlidesFromAKeyIsTheTrackpadsAndTypesNothing() {
+        var deck = recognizer()
+        _ = send(&deck, sample(.began, on("g"), at: 0))
+        #expect(send(&deck, sample(.moved, on("g", dx: layout.keyUnit * 0.8), at: 0.05)).isEmpty, "less than a key's width is a sloppy tap")
+        let effects = send(&deck, sample(.moved, on("g", dx: layout.keyUnit + 4), at: 0.1))
+        #expect(keys(effects).isEmpty)
+        #expect(trackpad(effects) == [sample(.began, on("g", dx: layout.keyUnit + 4), at: 0.1)], "the trackpad starts where the finger is")
+        #expect(deck.growth == 1)
+        #expect(deck.pressedKeys.isEmpty)
+        #expect(trackpad(send(&deck, sample(.moved, on("g", dx: 80), at: 0.15))).map(\.phase) == [.moved])
+        let lift = send(&deck, sample(.ended, on("g", dx: 80), at: 0.2))
+        #expect(trackpad(lift).map(\.phase) == [.ended] && keys(lift).isEmpty)
+        #expect(deck.growth == 0)
+    }
+
+    @Test func twoFingersMovingOnTheKeysAreTheTrackpads() {
+        var deck = recognizer()
+        _ = send(&deck, sample(.began, on("f"), at: 0, finger: 1))
+        _ = send(&deck, sample(.began, on("j"), at: 0.02, finger: 2))
+        let effects = send(&deck,
+            sample(.moved, on("f", dy: 12), at: 0.1, finger: 1),
+            sample(.moved, on("j", dy: 12), at: 0.1, finger: 2))
+        #expect(keys(effects).isEmpty)
+        #expect(Set(trackpad(effects).map(\.id)) == [1, 2])
+        #expect(trackpad(effects).allSatisfy { $0.phase == .began })
+        #expect(deck.growth == 1)
+    }
+
+    @Test func oneFingerMovingALittleBesideAnotherIsStillTyping() {
+        var deck = recognizer()
+        _ = send(&deck, sample(.began, on("f"), at: 0, finger: 1))
+        _ = send(&deck, sample(.began, on("j"), at: 0.02, finger: 2))
+        #expect(send(&deck, sample(.moved, on("j", dy: 12), at: 0.08, finger: 2)).isEmpty)
+        #expect(keys(send(&deck, sample(.ended, on("f"), at: 0.1, finger: 1))) == ["down f", "up f"])
+        #expect(keys(send(&deck, sample(.ended, on("j", dy: 12), at: 0.12, finger: 2))) == ["down j", "up j"])
+    }
+
+    /// Holding Space while dragging pans in many Mac apps.
+    @Test func aHeldKeyStaysDownWhileAnotherFingerSlidesAsTheTrackpad() {
+        var deck = recognizer()
+        _ = send(&deck, sample(.began, on("space"), at: 0, finger: 1))
+        #expect(keys(deck.advance(to: 0.3)) == ["down space"])
+        _ = send(&deck, sample(.began, on("g"), at: 0.6, finger: 2))
+        let slid = send(&deck, sample(.moved, on("g", dx: 60), at: 0.65, finger: 2))
+        #expect(keys(slid).isEmpty && trackpad(slid).map(\.phase) == [.began])
+        #expect(deck.pressedKeys == ["space"])
+        _ = send(&deck, sample(.ended, on("g", dx: 60), at: 0.8, finger: 2))
+        #expect(keys(send(&deck, sample(.ended, on("space"), at: 0.9, finger: 1))) == ["up space"])
+    }
+
+    @Test func aSlideFromBetweenTwoKeysIsTheTrackpads() {
+        var deck = recognizer()
+        let gap = ViewPoint(x: frame("a").maxX + DeckLayout.keySpacing / 2, y: frame("a").midY)
+        _ = send(&deck, sample(.began, gap, at: 0))
+        #expect(trackpad(send(&deck, sample(.moved, gap + ViewVector(dx: 60, dy: 0), at: 0.1))).map(\.phase) == [.began])
+    }
+
+    @Test func aSlowDragFromAKeyIsNeverHeldAndBecomesTheTrackpads() {
+        var deck = recognizer()
+        _ = send(&deck, sample(.began, on("f"), at: 0))
+        _ = send(&deck, sample(.moved, on("f", dx: 15), at: 0.1))
+        #expect(deck.nextDeadline == nil, "a finger that has moved is not holding its key")
+        #expect(deck.advance(to: 0.3).isEmpty)
+        #expect(send(&deck, sample(.moved, on("f", dx: 20), at: 0.35)).isEmpty)
+        let effects = send(&deck, sample(.moved, on("f", dx: DeckTouchRecognizer.minimumSlide + 2), at: 0.45))
+        #expect(keys(effects).isEmpty && trackpad(effects).map(\.phase) == [.began])
+    }
+
+    @Test func aFingerThatWandersOnItsKeyAndLiftsLateSendsNothing() {
+        var deck = recognizer()
+        _ = send(&deck, sample(.began, on("f"), at: 0))
+        _ = send(&deck, sample(.moved, on("f", dx: 14), at: 0.1))
+        #expect(send(&deck, sample(.ended, on("f", dx: 14), at: 0.5)).isEmpty)
+    }
+
+    /// A modifier is held for as long as its chord takes, and drifts meanwhile.
+    @Test func aHeldModifierAndAWobblingTapAreStillTyping() {
+        var deck = recognizer()
+        _ = send(&deck, sample(.began, on("leftShift"), at: 0, finger: 1))
+        _ = send(&deck, sample(.moved, on("leftShift", dx: 12), at: 0.5, finger: 1))
+        _ = send(&deck, sample(.began, on("a"), at: 0.6, finger: 2))
+        let wobble = send(&deck,
+            sample(.moved, on("leftShift", dx: 14), at: 0.65, finger: 1),
+            sample(.moved, on("a", dx: 11), at: 0.65, finger: 2))
+        #expect(wobble.isEmpty && deck.growth == 0)
+        #expect(keys(send(&deck, sample(.ended, on("a", dx: 11), at: 0.7, finger: 2))) == ["tap leftShift", "down a", "up a"])
+    }
+
+    @Test func fingersThatMovedAtDifferentTimesAreNotMovingTogether() {
+        var deck = recognizer()
+        _ = send(&deck, sample(.began, on("f"), at: 0, finger: 1))
+        _ = send(&deck, sample(.began, on("j"), at: 0.01, finger: 2))
+        #expect(send(&deck, sample(.moved, on("f", dx: 12), at: 0.05, finger: 1)).isEmpty)
+        #expect(send(&deck, sample(.moved, on("j", dx: 12), at: 0.1, finger: 2)).isEmpty)
+        #expect(deck.growth == 0)
+    }
+
+    @Test func aFingerLiftingAsTheTrackpadGrowsIsTypedNotClicked() {
+        var deck = recognizer()
+        _ = send(&deck, sample(.began, on("g"), at: 0, finger: 1))
+        _ = send(&deck, sample(.began, on("k"), at: 0.02, finger: 2))
+        let effects = send(&deck,
+            sample(.moved, on("g", dx: 60), at: 0.1, finger: 1),
+            sample(.ended, on("k"), at: 0.1, finger: 2))
+        #expect(keys(effects) == ["down k", "up k"])
+        #expect(trackpad(effects).map(\.id) == [1], "only the finger still down joins the trackpad")
+    }
+
+    @Test func keysTakeNoTouchesWhileTheyCannotBeUsed() {
+        var deck = recognizer()
+        deck.acceptsKeys = false
+        let keyClaimed = deck.claims(on("a"))
+        #expect(!keyClaimed)
+        let bandClaimed = deck.claims(ViewPoint(x: 100, y: layout.trackpadRegions[1].midY))
+        #expect(bandClaimed, "the trackpad beside them still works")
+    }
+
+    // MARK: The trackpad beside the keys
+
+    @Test func aFingerFromBesideTheKeysGrowsTheTrackpadAsItNearsThemAndKeepsItOnceThere() {
+        var deck = recognizer()
+        let band = layout.trackpadRegions[1]
+        var point = ViewPoint(x: band.midX, y: band.maxY - 6)
+        #expect(trackpad(send(&deck, sample(.began, point, at: 0))).count == 1)
+        point.y = layout.keys.maxY + DeckTouchRecognizer.approachDistance / 2
+        _ = send(&deck, sample(.moved, point, at: 0.05))
+        #expect(deck.growth == 0.5)
+        point.y = layout.keys.maxY - 1
+        _ = send(&deck, sample(.moved, point, at: 0.1))
+        #expect(deck.growth == 1)
+        let joined = send(&deck, sample(.began, on("q"), at: 0.15, finger: 2))
+        #expect(trackpad(joined).map(\.phase) == [.began], "a finger landing where the keys were joins")
+        _ = send(&deck, sample(.ended, point, at: 0.2), sample(.ended, on("q"), at: 0.2, finger: 2))
+        #expect(deck.growth == 0)
+    }
+
+    @Test func aFingerRestingOnAKeyJoinsWhenTheTrackpadGrowsFromBesideIt() {
+        var deck = recognizer()
+        _ = send(&deck, sample(.began, on("j"), at: 0, finger: 1))
+        let band = layout.trackpadRegions[1]
+        _ = send(&deck, sample(.began, ViewPoint(x: 100, y: band.maxY - 4), at: 0.01, finger: 2))
+        let reached = send(&deck, sample(.moved, ViewPoint(x: 100, y: layout.keys.maxY - 1), at: 0.1, finger: 2))
+        #expect(deck.growth == 1)
+        #expect(trackpad(reached).contains { $0.id == 1 && $0.phase == .began })
+        #expect(deck.advance(to: 0.5).isEmpty, "its key is not held")
+        #expect(keys(send(&deck, sample(.ended, on("j"), at: 0.6, finger: 1))).isEmpty)
     }
 
     /// UIKit asks the deck's view whether it claims a touch before it delivers it: the last finger
     /// of a grown trackpad can lift in between.
-    @Test func aFingerTheDeckClaimedWhereItLandedIsTheTrackpadsEvenIfTheClaimHasLapsed() {
-        var tracker = tracker()
-        _ = admit(&tracker, sample(.began, 100, 330, finger: 1), hitTested: true)
-        _ = admit(&tracker, sample(.moved, 100, 250, finger: 1), hitTested: true)
-        #expect(tracker.claims(ViewPoint(x: 300, y: 50)))
-        _ = admit(&tracker, sample(.ended, 100, 250, finger: 1), hitTested: true)
-        #expect(!tracker.claims(ViewPoint(x: 300, y: 50)))
-        #expect(admit(&tracker, sample(.began, 300, 50, finger: 2), hitTested: true).count == 1)
-        #expect(admit(&tracker, sample(.ended, 300, 50, finger: 2), hitTested: true).count == 1)
+    @Test func aFingerClaimedWhileTheTrackpadHadGrownIsItsEvenIfItShrankSince() {
+        var deck = recognizer()
+        _ = send(&deck, sample(.began, on("g"), at: 0, finger: 1))
+        _ = send(&deck, sample(.moved, on("g", dx: 60), at: 0.1, finger: 1))
+        let claimed = deck.claims(on("q"))
+        #expect(claimed)
+        _ = send(&deck, sample(.ended, on("g", dx: 60), at: 0.2, finger: 1))
+        let landed = send(&deck, sample(.began, on("q"), at: 0.2, finger: 2))
+        #expect(trackpad(landed).map(\.phase) == [.began])
+        #expect(keys(send(&deck, sample(.ended, on("q"), at: 0.25, finger: 2))).isEmpty)
+    }
+
+    @Test func aTapBesideTheKeysIsTheTrackpadsAndDoesNotGrowIt() {
+        var deck = recognizer()
+        let point = ViewPoint(x: 100, y: layout.trackpadRegions[1].midY)
+        #expect(trackpad(send(&deck, sample(.began, point, at: 0))).count == 1)
+        #expect(trackpad(send(&deck, sample(.ended, point, at: 0.05))).count == 1)
+        #expect(deck.growth == 0)
+    }
+
+    @Test func aFingerThatLiftsTakesItsApproachWithIt() {
+        var deck = recognizer()
+        let band = layout.trackpadRegions[1]
+        _ = send(&deck, sample(.began, ViewPoint(x: 100, y: band.maxY - 4), at: 0, finger: 1))
+        _ = send(&deck, sample(.began, ViewPoint(x: 300, y: band.maxY - 4), at: 0, finger: 2))
+        let near = ViewPoint(x: 300, y: layout.keys.maxY + DeckTouchRecognizer.approachDistance / 2)
+        _ = send(&deck, sample(.moved, near, at: 0.05, finger: 2))
+        #expect(deck.growth == 0.5)
+        _ = send(&deck, sample(.ended, near, at: 0.1, finger: 2))
+        #expect(deck.growth == 0)
+    }
+
+    @Test func theTrackpadAloneIsAllTrackpad() {
+        var deck = recognizer(showsKeys: false)
+        let claimed = deck.claims(on("a"))
+        #expect(claimed)
+        #expect(trackpad(send(&deck, sample(.began, on("a"), at: 0))).count == 1)
+        #expect(trackpad(send(&deck, sample(.ended, on("a"), at: 0.4))).count == 1)
+        #expect(deck.advance(to: 1).isEmpty)
     }
 }
 
@@ -329,23 +511,46 @@ private func cell(of layout: DeckLayout) -> (width: Double, height: Double) {
         touch(model, .ended, first, &time, finger: 1)
         touch(model, .ended, second, &time, finger: 2)
         #expect(model.uiState.deckTrackpadGrowth == 0)
-        #expect(!model.deckTrackpadClaims(second), "the keys are keys again")
+        // With every finger up, a touch on the keys types again.
+        touch(model, .began, second, &time, finger: 3)
+        touch(model, .ended, second, &time, finger: 3)
+        try await waitUntil { !session.receivedInput.compactMap(\.key).isEmpty }
         model.disconnect()
     }
 
-    @Test func aTouchOnTheKeysDoesNotMoveThePointer() async throws {
+    @Test func aTapOnAKeyTypesItAndMovesNothing() async throws {
         let fixture = try Fixture()
         let (model, layout) = try await keyboardUp(fixture)
-        var time = 1.0
+        let session = fixture.backend.sessions[0]
+        let a = try #require(layout.keyFrames.first { $0.key.id == "a" }).frame.center
         let before = model.uiState.pointer
-        var point = layout.keys.center
+        var time = 1.0
+        touch(model, .began, a, &time)
+        #expect(session.receivedInput.compactMap(\.key).isEmpty, "nothing is sent while the finger is down")
+        touch(model, .ended, a, &time)
+        try await waitUntil { session.receivedInput.compactMap(\.key).count >= 2 }
+        let keys = session.receivedInput.compactMap(\.key)
+        #expect(keys.map(\.key) == [.a, .a] && keys.map(\.phase) == [.down, .up])
+        #expect(model.uiState.pointer == before)
+        model.disconnect()
+    }
+
+    @Test func aSlideThatStartsOnTheKeysMovesThePointerAndTypesNothing() async throws {
+        let fixture = try Fixture()
+        let (model, layout) = try await keyboardUp(fixture)
+        let session = fixture.backend.sessions[0]
+        var point = try #require(layout.keyFrames.first { $0.key.id == "d" }).frame.center
+        let before = model.uiState.pointer
+        var time = 1.0
         touch(model, .began, point, &time)
-        for _ in 0..<10 {
+        for _ in 0..<12 {
             point.x += 8
             touch(model, .moved, point, &time)
         }
+        #expect(model.uiState.deckTrackpadGrowth == 1)
         touch(model, .ended, point, &time)
-        #expect(model.uiState.pointer == before)
+        #expect(model.uiState.pointer.x > before.x)
+        #expect(session.receivedInput.compactMap(\.key).isEmpty)
         model.disconnect()
     }
 

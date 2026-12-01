@@ -18,6 +18,15 @@ public struct DeckLayout: Sendable, Hashable {
     /// The rows of keys that fit: without the function row on a short deck.
     public var keyboard: MacKeyboardLayout
     public var keys: ViewRect
+    /// Each key and where it is: the keyboard drawn and the touches read with the same geometry.
+    public var keyFrames: [KeyFrame]
+    /// The width of a key one unit wide, with the gap after it, in points.
+    public var keyUnit: Double
+
+    public struct KeyFrame: Sendable, Hashable {
+        public var key: MacKeyboardLayout.Key
+        public var frame: ViewRect
+    }
     /// The parts of the surface beside the keys that work as a trackpad: none, one, or a band above
     /// and a band below.
     public var trackpadRegions: [ViewRect]
@@ -77,6 +86,8 @@ public struct DeckLayout: Sendable, Hashable {
             }
         }
 
+        (keyFrames, keyUnit) = Self.frames(of: keyboard, in: keys)
+
         let home = trackpadRegions.last ?? whole
         let margin = min(8.0, max(2, (home.height - 32) / 2))
         let height = min(40, home.height - 2 * margin)
@@ -87,5 +98,28 @@ public struct DeckLayout: Sendable, Hashable {
             width: max(0, width),
             height: max(0, height)
         )
+    }
+
+    /// Rows as tall as the height allows up to ``maximumRowHeight``, keys as wide as the width
+    /// allows, both centred in `rect` with ``keySpacing`` between them.
+    private static func frames(of keyboard: MacKeyboardLayout, in rect: ViewRect) -> ([KeyFrame], Double) {
+        let gap = keySpacing
+        let unit = max(1, (rect.width + gap) / keyboard.unitWidth)
+        let weights = keyboard.rows.reduce(0) { $0 + $1.heightFactor }
+        let rowUnit = max(1, (rect.height - gap * Double(keyboard.rows.count - 1)) / weights)
+        let heights = keyboard.rows.map { min(maximumRowHeight, rowUnit * $0.heightFactor) }
+        var y = rect.y + (rect.height - (heights.reduce(0, +) + gap * Double(heights.count - 1))) / 2
+        var frames: [KeyFrame] = []
+        for (row, height) in zip(keyboard.rows, heights) {
+            let width = unit * row.keys.reduce(0) { $0 + $1.width } - gap
+            var x = rect.x + (rect.width - width) / 2
+            for key in row.keys {
+                let keyWidth = max(1, unit * key.width - gap)
+                frames.append(KeyFrame(key: key, frame: ViewRect(x: x, y: y, width: keyWidth, height: height)))
+                x += keyWidth + gap
+            }
+            y += height + gap
+        }
+        return (frames, unit)
     }
 }

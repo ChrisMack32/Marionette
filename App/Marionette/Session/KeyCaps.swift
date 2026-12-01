@@ -37,6 +37,9 @@ struct KeyCap<Label: View>: View {
     var tone: Tone = .control
     let accessibilityName: String
     var accessibilityValue = ""
+    /// Whether a finger is on the key, when something else reads the touches (the Mac keyboard's
+    /// deck). `nil`: the key reads its own.
+    var pressed: Bool?
     var onPress: () -> Void
     var onRelease: () -> Void
     @ViewBuilder var label: Label
@@ -48,11 +51,11 @@ struct KeyCap<Label: View>: View {
         label
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .foregroundStyle(tone == .active ? Color.white : Color.primary)
-            .background(tone.fill(isPressed: isPressed, in: colorScheme), in: .rect(cornerRadius: 6))
+            .background(tone.fill(isPressed: pressed ?? isPressed, in: colorScheme), in: .rect(cornerRadius: 6))
             .shadow(color: .black.opacity(colorScheme == .dark ? 0 : 0.25), radius: 0, y: 1)
             .contentShape(.rect)
             .onLongPressGesture(minimumDuration: .infinity, maximumDistance: 44, perform: {}, onPressingChanged: { pressing in
-                guard pressing != isPressed else { return }
+                guard pressed == nil, pressing != isPressed else { return }
                 isPressed = pressing
                 if pressing { onPress() } else { onRelease() }
             })
@@ -96,6 +99,7 @@ struct ModifierKeyCap: View {
     /// Which of the modifier's keys this is; a full keyboard has a right-hand one too.
     var side: ModifierLatch.Side = .left
     var label: String?
+    var pressed: Bool?
     @ScaledMetric(relativeTo: .caption2) private var lockSize: CGFloat = 7
 
     var body: some View {
@@ -104,6 +108,7 @@ struct ModifierKeyCap: View {
             tone: state == .off ? .control : .active,
             accessibilityName: Self.name(of: modifier),
             accessibilityValue: state == .off ? String(localized: "Off") : state == .oneShot ? String(localized: "On for the next key") : String(localized: "Locked"),
+            pressed: pressed,
             onPress: { session.tapModifier(modifier, side: side) },
             onRelease: {}
         ) {

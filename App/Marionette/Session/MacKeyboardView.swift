@@ -6,34 +6,26 @@ import RemoteDesktopInteraction
 import SwiftUI
 import MarionetteKit
 
-/// A Mac-layout keyboard for the input deck. Sends key codes, not text: a key is down while touched
-/// and up when released. Modifiers latch as on the bar above the system keyboard; both share the
-/// session model's modifier state.
+/// A Mac-layout keyboard for the input deck. Sends key codes, not text. The deck reads the touches
+/// on it (``SessionModel/handleTouches(_:on:hitTested:)``): a key goes down when its finger lifts or
+/// has held it, and is drawn pressed while a finger is on it. Modifiers latch as on the bar above the
+/// system keyboard; both share the session model's modifier state. VoiceOver presses a key with its
+/// own action.
 struct MacKeyboardView: View {
     let session: SessionModel
-    /// The rows to draw, as the deck's layout chose them for the height it has.
-    let layout: MacKeyboardLayout
-
-    private let spacing = DeckLayout.keySpacing
+    /// The deck's layout: the keys are drawn where it reads them.
+    let layout: DeckLayout
 
     var body: some View {
-        GeometryReader { proxy in
-            let unit = max(1, (proxy.size.width + spacing) / layout.unitWidth)
-            let weights = layout.rows.reduce(0) { $0 + $1.heightFactor }
-            let rowUnit = max(1, (proxy.size.height - spacing * CGFloat(layout.rows.count - 1)) / weights)
-            VStack(spacing: spacing) {
-                ForEach(layout.rows) { row in
-                    HStack(spacing: spacing) {
-                        ForEach(row.keys) { key in
-                            keyCap(key)
-                                .frame(width: max(1, unit * key.width - spacing))
-                        }
-                    }
-                    .frame(height: min(DeckLayout.maximumRowHeight, rowUnit * row.heightFactor))
-                }
+        let pressed = session.uiState.deckPressedKeys
+        ZStack(alignment: .topLeading) {
+            ForEach(layout.keyFrames, id: \.key.id) { placed in
+                keyCap(placed.key, pressed: pressed.contains(placed.key.id))
+                    .frame(width: placed.frame.width, height: placed.frame.height)
+                    .offset(x: placed.frame.x - layout.keys.x, y: placed.frame.y - layout.keys.y)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .frame(width: layout.keys.width, height: layout.keys.height, alignment: .topLeading)
         // Key width is bounded by the screen, so legends stop growing at the largest
         // non-accessibility size.
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
@@ -43,9 +35,9 @@ struct MacKeyboardView: View {
     }
 
     @ViewBuilder
-    private func keyCap(_ key: MacKeyboardLayout.Key) -> some View {
+    private func keyCap(_ key: MacKeyboardLayout.Key, pressed: Bool) -> some View {
         if case .modifier(let modifier) = key.role {
-            ModifierKeyCap(session: session, modifier: modifier, side: key.modifierSide, label: key.label)
+            ModifierKeyCap(session: session, modifier: modifier, side: key.modifierSide, label: key.label, pressed: pressed)
                 .accessibilityLabel(key.accessibilityName)
         } else {
             let shifted = session.uiState.modifiers.isActive(.shift)
@@ -53,6 +45,7 @@ struct MacKeyboardView: View {
             KeyCap(
                 tone: key.role == .character ? .character : .control,
                 accessibilityName: key.accessibilityName,
+                pressed: pressed,
                 onPress: { session.keyDown(key.key) },
                 onRelease: { session.keyUp(key.key) }
             ) {
