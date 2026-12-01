@@ -275,6 +275,10 @@ The Mac describes its screens in a framebuffer-update rectangle with encoding `0
 position in the desktop, its size in points, density and whether it is the main one, plus flags.
 A new layout arrives whenever the session's displays change.
 
+Each screen has flags of its own: `0x1` marks the main one, and `0x4` a virtual display made with
+dynamic resolution. Two virtual displays asked for without it came as `0x1` and `0x0`, and with it
+as `0x5` and `0x4`.
+
 Layout flags *(static analysis of ScreensharingAgent, then observed)*:
 
 | Flag | Meaning |
@@ -326,7 +330,7 @@ The Mac mini has the same ceiling but answers every request:
 | 1920 × 1080 @2x, 3840 × 2160 @1x | As asked (the latter at 62 pictures/s, 33 Mbit/s) |
 | 1920 × 1152 @2x | 1920 × 1152 *pixels* at 2x (960 × 576 points) |
 | 2144 × 1536, 2560 × 1440, 3008 × 1692 @2x | The point size at **1x** |
-| 4288 × 3072 @1x | Nothing new: the opening 3840 × 2160 @2x stays |
+| 4288 × 3072 @1x | Nothing new: the 3840 × 2160 @2x display made before stays |
 
 So a viewer should never ask for more than 3840 × 2160 pixels, should ask for 2x only from about
 800 × 600 points, and can serve a smaller 2x request at 1x with the same pixels. Sizes of
@@ -423,7 +427,8 @@ another viewer's moves.
 
 ### Setup
 
-1. `SetDisplayConfiguration`, then `SetEncodings` with `0x3f2` first.
+1. `SetDisplayConfiguration` with the session's displays (marked dynamic), then `SetEncodings` with
+   `0x3f2` first.
 2. The Mac sends a layout (flags `0x5`; about 2 s after the first request), then a port message
    naming the UDP ports: 5900 for sound, 5901 (and 5902 for a second display) for pictures.
 3. The viewer sends its offer, message `0x1c`: a session identifier and, per leg and direction, SRTP
@@ -435,6 +440,14 @@ Rules:
 - Offer only after both a port message and the layout of the display being offered, and only one
   offer at a time. The Mac may repeat its port message while an offer is outstanding (seen at the
   Login Window, and once in a normal session); ignore it.
+- **The first configuration can be the session's own**, at its size, in HDR and marked dynamic. Both
+  machines made such displays at once, marked their ports HDR and took HDR pictures in the first
+  offer. A session was connected 2.1–2.3 s after it started on the VM and 1.5 s after on the Mac
+  mini; making the displays at 1920 × 1080 points first and then resizing them to the session's size
+  took 3.8–4.5 s and 2.6 s, with a picture of the wrong size and range in between. On the VM,
+  window placement and the arrangement of two displays (side by side, the first main) were the same
+  either way: a window that macOS moved into a smaller display stayed where it was moved when the
+  larger size came back.
 - A resize is a new `SetDisplayConfiguration` (marked dynamic), then a layout (about 1.7 s later),
   a port message, a new offer and an answer (30 ms).
 - The Mac's `avconferenced` log shows the stream configured from the offer:
@@ -543,9 +556,9 @@ HDR.
   mode). Apple's viewer sets it to 1 on every mode of an HDR display, the four presets included
   *(static analysis: `-[SSSession stConfigureVirtualDisplaysWithDimensions:]`)*.
 - **The Mac's answer.** In the port message, bit 1 (`0x2`) of a picture port's flags word says its
-  display is HDR. It was clear for the SDR opening display and set once the display had been asked
-  for in HDR. Apple's viewer offers HDR pictures for a leg only when that bit is set, the second
-  leg by its own word *(static analysis: `-[SSSession handleAVCMediaEncoding:]`)*.
+  display is HDR. It is clear for an SDR display and set for one asked for in HDR, in the first
+  configuration as in a later one. Apple's viewer offers HDR pictures for a leg only when that bit
+  is set, the second leg by its own word *(static analysis: `-[SSSession handleAVCMediaEncoding:]`)*.
 - **Offering.** Field 9 of the offer's stream message is a bitmap of the HDR modes the viewer takes:
   `1` is SDR alone, as Apple's viewer sends without HDR; `9` adds mode 3. Offered 9 for a port
   marked HDR, the Mac's `avconferenced` logged `vcMediaStreamHDRMode = 3` and its encoder "Got 10b

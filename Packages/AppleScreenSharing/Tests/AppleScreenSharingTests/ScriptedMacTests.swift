@@ -1202,13 +1202,14 @@ private func expected(width: Int, height: Int, generation: (Int, Int) -> Int = {
 
     static let smallMode = VirtualDisplayMode(pixelWidth: 320, pixelHeight: 200, pointWidth: 320, pointHeight: 200)
 
-    @Test func theOpeningDisplaysThenTheSessionSizeAreNegotiatedAndShown() async throws {
+    /// The displays are made at the session's size from the start: one configuration, one offer.
+    @Test func theSessionsDisplaysAreNegotiatedAndShown() async throws {
         let transport = Self.transport()
         let session = try await Self.backend.connect(Self.request(transport))
         let mac = transport.latest
         #expect(session.info.mode == .highPerformance)
-        #expect(mac.configurations == [[.opening], [Self.smallMode]])
-        #expect(mac.offerCount == 2)
+        #expect(mac.configurations == [[Self.smallMode]])
+        #expect(mac.offerCount == 1)
         let display = try #require(session.layout.displays.first)
         #expect(display.pixelSize == PixelSize(width: 320, height: 200))
         #expect(display.state == .live)
@@ -1252,7 +1253,7 @@ private func expected(width: Int, height: Int, generation: (Int, Int) -> Int = {
         // The layout is asked for before any display is made.
         let encodings = mac.record.withLock { $0.messages.compactMap { if case .encodings(let list) = $0 { list } else { nil } } }
         #expect(encodings.first == Encoding.standardFull.map(\.rawValue))
-        #expect(mac.configurations == [[.opening], [VirtualDisplayMode(pixelWidth: 1600, pixelHeight: 1200, pointWidth: 800, pointHeight: 600)]])
+        #expect(mac.configurations == [[VirtualDisplayMode(pixelWidth: 1600, pixelHeight: 1200, pointWidth: 800, pointHeight: 600)]])
         #expect(session.layout.displays.map(\.pixelSize) == [PixelSize(width: 1600, height: 1200)])
         await session.disconnect()
     }
@@ -1320,8 +1321,8 @@ private func expected(width: Int, height: Int, generation: (Int, Int) -> Int = {
         let session = try await Self.backend.connect(Self.request(transport))
         try await #require(session.capabilities.displayConfiguration.value).setVirtualDisplays([Self.size(400, 300)])
         let offered = transport.latest.record.withLock { $0.messages.compactMap { if case .mediaOffer(let keys) = $0 { keys } else { nil } } }
-        #expect(offered.count == 3)
-        #expect(Set(offered.flatMap { $0.map(\.serverToViewer) }).count == 3)
+        #expect(offered.count == 2)
+        #expect(Set(offered.flatMap { $0.map(\.serverToViewer) }).count == 2)
         await until("the new stream's picture") { (try? Self.display(session).state) == .live }
         await session.disconnect()
     }
@@ -1336,11 +1337,11 @@ private func expected(width: Int, height: Int, generation: (Int, Int) -> Int = {
         await session.suspend()
         await session.resume()
         try await Task.sleep(for: .milliseconds(200))
-        #expect(Self.negotiation(mac) == "coco")
+        #expect(Self.negotiation(mac) == "co")
         await session.suspend()
         try await Task.sleep(for: .milliseconds(400))
         await session.resume()
-        await until("a fresh stream") { Self.negotiation(mac) == "cococo" }
+        await until("a fresh stream") { Self.negotiation(mac) == "coco" }
         await until("its picture") { (try? Self.display(session).state) == .live }
         await session.disconnect()
     }
@@ -1355,7 +1356,7 @@ private func expected(width: Int, height: Int, generation: (Int, Int) -> Int = {
         let mac = transport.latest
         let events = session.events()
         mac.stopMedia()
-        await until("a fresh stream", timeout: .seconds(5)) { Self.negotiation(mac) == "cococo" }
+        await until("a fresh stream", timeout: .seconds(5)) { Self.negotiation(mac) == "coco" }
         await until("its picture") { (try? Self.display(session).state) == .live }
         #expect(!session.state.isDisconnected)
         mac.stopMedia()
@@ -1380,9 +1381,9 @@ private func expected(width: Int, height: Int, generation: (Int, Int) -> Int = {
         let session = try await backend.connect(Self.request(transport, displays: [size]))
         let mac = transport.latest
         try await Task.sleep(for: .seconds(1))
-        #expect(mac.configurations.count == 2, "stepped down with no loss")
+        #expect(mac.configurations.count == 1, "stepped down with no loss")
         mac.losePackets(every: 3)
-        await until("the step down", timeout: .seconds(20)) { mac.configurations.count == 3 }
+        await until("the step down", timeout: .seconds(20)) { mac.configurations.count == 2 }
         #expect(mac.configurations.last == [VirtualDisplayMode(pixelWidth: 320, pixelHeight: 192, pointWidth: 320, pointHeight: 192)])
         #expect(!session.state.isDisconnected)
         await session.disconnect()
@@ -1402,7 +1403,7 @@ private func expected(width: Int, height: Int, generation: (Int, Int) -> Int = {
     @Test func portsNamedBeforeTheLayoutWorkToo() async throws {
         let transport = Self.transport { $0.portsBeforeLayout = true }
         let session = try await Self.backend.connect(Self.request(transport))
-        #expect(Self.negotiation(transport.latest) == "coco")
+        #expect(Self.negotiation(transport.latest) == "co")
         #expect(try Self.display(session).pixelSize == PixelSize(width: 320, height: 200))
         await session.disconnect()
     }
@@ -1413,7 +1414,22 @@ private func expected(width: Int, height: Int, generation: (Int, Int) -> Int = {
         let transport = Self.transport { $0.repeatedPortMessages = 2 }
         let session = try await Self.backend.connect(Self.request(transport))
         try await Task.sleep(for: .milliseconds(300))
-        #expect(Self.negotiation(transport.latest) == "coco")
+        #expect(Self.negotiation(transport.latest) == "co")
+        await session.disconnect()
+    }
+
+    /// A first configuration the Mac never takes up is followed by the opening displays, a mode
+    /// every Mac makes, which the session keeps until its displays are next asked for.
+    @Test func anUnansweredFirstConfigurationFallsBackToTheOpeningDisplays() async throws {
+        let transport = Self.transport { $0.unansweredConfigurations = [0] }
+        var backend = Self.backend
+        backend.sessionTiming.firstDisplayConfigurationTimeout = .milliseconds(600)
+        let session = try await backend.connect(Self.request(transport))
+        #expect(transport.latest.configurations == [[Self.smallMode], [.opening]])
+        #expect(try Self.display(session).pixelSize == PixelSize(width: 3840, height: 2160))
+        try await #require(session.capabilities.displayConfiguration.value).setVirtualDisplays([Self.small])
+        #expect(transport.latest.configurations.last == [Self.smallMode])
+        #expect(try Self.display(session).pixelSize == PixelSize(width: 320, height: 200))
         await session.disconnect()
     }
 
@@ -1472,13 +1488,13 @@ private func expected(width: Int, height: Int, generation: (Int, Int) -> Int = {
         var resizes = [Task { try await configuration.setVirtualDisplays([sizes[0]]) }]
         // The rest while the Mac is still making the first, which it holds long enough for a
         // slow machine; a moment apart, so that they are asked for in order.
-        await until("the first resize to be sent") { transport.latest.configurations.count == 3 }
+        await until("the first resize to be sent") { transport.latest.configurations.count == 2 }
         for size in sizes.dropFirst() {
             resizes.append(Task { try await configuration.setVirtualDisplays([size]) })
             try await Task.sleep(for: .milliseconds(20))
         }
         for resize in resizes { try await resize.value }
-        let asked = transport.latest.configurations.dropFirst(2)
+        let asked = transport.latest.configurations.dropFirst()
         #expect(asked.first == [Self.mode(sizes[0])])
         #expect(asked.last == [Self.mode(sizes[3])])
         #expect(asked.count <= 2)
@@ -1487,7 +1503,7 @@ private func expected(width: Int, height: Int, generation: (Int, Int) -> Int = {
     }
 
     @Test func aChangeTheMacNeverAnswersTimesOutAndLaterResizesStillWork() async throws {
-        let transport = Self.transport { $0.unansweredConfigurations = [2] }
+        let transport = Self.transport { $0.unansweredConfigurations = [1] }
         var backend = Self.backend
         backend.sessionTiming.displayChangeTimeout = .milliseconds(600)
         let session = try await backend.connect(Self.request(transport))
@@ -1503,7 +1519,7 @@ private func expected(width: Int, height: Int, generation: (Int, Int) -> Int = {
 
     /// The scripted Mac, like a real one with a still desktop, sends no picture that would say so.
     @Test func aDisplayIsLiveAgainOnceAChangeTheMacNeverAnswersTimesOut() async throws {
-        let transport = Self.transport { $0.unansweredConfigurations = [2] }
+        let transport = Self.transport { $0.unansweredConfigurations = [1] }
         var backend = Self.backend
         backend.sessionTiming.displayChangeTimeout = .milliseconds(600)
         let session = try await backend.connect(Self.request(transport))
@@ -1528,7 +1544,7 @@ private func expected(width: Int, height: Int, generation: (Int, Int) -> Int = {
     /// Displays asked for again are asked because their pictures stopped; an unanswered request
     /// leaves nothing known to be good to go back to.
     @Test func aDisplayStaysReconfiguringWhenTheMacNeverBringsItBack() async throws {
-        let transport = Self.transport { $0.unansweredConfigurations = [2] }
+        let transport = Self.transport { $0.unansweredConfigurations = [1] }
         let notes = Notes()
         var backend = Self.backend
         backend.sessionTiming.displayChangeTimeout = .milliseconds(600)
@@ -1555,7 +1571,7 @@ private func expected(width: Int, height: Int, generation: (Int, Int) -> Int = {
     }
 
     @Test func aRefusalMidSessionEndsTheSession() async throws {
-        let transport = Self.transport { $0.refusedOffers = [2: (1, 1)] }
+        let transport = Self.transport { $0.refusedOffers = [1: (1, 1)] }
         let session = try await Self.backend.connect(Self.request(transport))
         let events = session.events()
         let configuration = try #require(session.capabilities.displayConfiguration.value)
@@ -1577,13 +1593,13 @@ private func expected(width: Int, height: Int, generation: (Int, Int) -> Int = {
         let session = try await Self.backend.connect(Self.request(transport))
         let mac = transport.latest
         mac.sendStatus(17)
-        await until("the displays to be asked for again") { Self.negotiation(mac) == "cococo" }
+        await until("the displays to be asked for again") { Self.negotiation(mac) == "coco" }
         let configuration = try #require(session.capabilities.displayConfiguration.value)
         let resize = Task { try await configuration.setVirtualDisplays([Self.size(400, 300)]) }
-        await until("the resize to be sent") { mac.configurations.count == 4 }
+        await until("the resize to be sent") { mac.configurations.count == 3 }
         mac.sendStatus(17)
         try await resize.value
-        await until("the displays to be asked for again after the resize") { Self.negotiation(mac) == "cococococo" }
+        await until("the displays to be asked for again after the resize") { Self.negotiation(mac) == "cocococo" }
         #expect(mac.configurations.last == [Self.mode(Self.size(400, 300))])
         await session.disconnect()
     }
@@ -1591,12 +1607,12 @@ private func expected(width: Int, height: Int, generation: (Int, Int) -> Int = {
     /// After a logout the Mac shows the Login Window on its own display, which is not the
     /// session's. The session asks for its displays once, and does not keep asking.
     @Test func aLayoutThatIsNotTheSessionsIsReassertedOnlyOnce() async throws {
-        let transport = Self.transport { $0.physicalFromConfiguration = 2 }
+        let transport = Self.transport { $0.physicalFromConfiguration = 1 }
         let session = try await Self.backend.connect(Self.request(transport))
         let mac = transport.latest
         mac.sendStatus(17)
         try await Task.sleep(for: .milliseconds(800))
-        #expect(mac.configurations.count <= 4)
+        #expect(mac.configurations.count <= 3)
         #expect(!session.state.isDisconnected)
         await session.disconnect()
     }
@@ -1639,7 +1655,7 @@ private func expected(width: Int, height: Int, generation: (Int, Int) -> Int = {
         let mac = transport.latest
         let configuration = try #require(session.capabilities.displayConfiguration.value)
         let resize = Task { try await configuration.setVirtualDisplays([Self.size(400, 300)]) }
-        await until("the change to be sent") { mac.configurations.count == 3 }
+        await until("the change to be sent") { mac.configurations.count == 2 }
         let sent = ContinuousClock.now
         session.input.send(.key(KeyEvent(key: .a, characters: "a", charactersIgnoringModifiers: "a", phase: .down)))
         session.input.send(.key(KeyEvent(key: .a, characters: "a", charactersIgnoringModifiers: "a", phase: .up)))
@@ -1770,7 +1786,7 @@ private func expected(width: Int, height: Int, generation: (Int, Int) -> Int = {
     }
 
     /// A display is asked for in HDR, and offered HDR pictures, only when it wants HDR, the device
-    /// takes it and the Mac makes it. The opening displays are always SDR.
+    /// takes it and the Mac makes it, from the first configuration on.
     @Test(arguments: [
         // wants HDR, device, Mac makes HDR, display asked in HDR, offered HDR
         (true, AppleScreenSharingBackend.DynamicRangePreference.high, true, true, true),
@@ -1783,12 +1799,11 @@ private func expected(width: Int, height: Int, generation: (Int, Int) -> Int = {
         let notes = Notes()
         let session = try await Self.hdrBackend(device, notes: notes).connect(Self.request(transport, displays: [Self.hdrSize(wants)]))
         let mac = transport.latest
-        #expect(mac.configurations.first == [.opening])
-        let last = try #require(mac.configurations.last?.first)
-        #expect(last.isHDR == askedInHDR)
-        #expect(notes.offers.count == 2)
-        #expect(notes.offers.first?.hasSuffix("HDR") == false, "the opening display's offer")
-        #expect(notes.offers.last?.hasSuffix("HDR") == offeredHDR)
+        #expect(mac.configurations.count == 1)
+        let first = try #require(mac.configurations.first?.first)
+        #expect(first.isHDR == askedInHDR)
+        #expect(notes.offers.count == 1)
+        #expect(notes.offers.first?.hasSuffix("HDR") == offeredHDR)
         await session.disconnect()
     }
 
@@ -1819,7 +1834,7 @@ private func expected(width: Int, height: Int, generation: (Int, Int) -> Int = {
         try await configuration.setVirtualDisplays([Self.hdrSize(true)])
         #expect(mac.configurations.last?.first?.isHDR == true)
         #expect(notes.offers.last?.hasSuffix("HDR") == true)
-        #expect(mac.configurations.count == 4)
+        #expect(mac.configurations.count == 3)
         await session.disconnect()
     }
 
@@ -1841,7 +1856,7 @@ private func expected(width: Int, height: Int, generation: (Int, Int) -> Int = {
         #expect(mac.configurations.last?.first?.isHDR == true)
         #expect(session.capabilities.highDynamicRange.isAvailable)
         mac.losePackets(every: 3)
-        await until("the step down", timeout: .seconds(20)) { mac.configurations.count == 3 }
+        await until("the step down", timeout: .seconds(20)) { mac.configurations.count == 2 }
         #expect(mac.configurations.last?.first?.isHDR == false)
         #expect(session.capabilities.highDynamicRange.unavailableReason == .lowBandwidth)
         await session.disconnect()

@@ -70,6 +70,7 @@ struct Fixture {
     var reconnection = ReconnectionPolicy(attempts: 2, initialDelay: .milliseconds(5), maximumDelay: .milliseconds(5), jitter: 0)
     var clipboardPollInterval: Duration = .seconds(1)
     var controlsHandleTimeout: Duration? = .seconds(4)
+    var clock: any AppClock = SystemClock()
     /// Where received files go; the temporary directory when `nil`.
     var downloadsDirectory: URL?
     var owner: OwnerAuthentication = .simulated
@@ -95,9 +96,11 @@ struct Fixture {
         return ConnectionLadder(registry: registry, transports: SimulatedTransportFactory())
     }
 
-    func makeModel() -> SessionModel {
+    /// A model for this fixture. Its window's screen has said it shows SDR, as the session screen
+    /// does while connecting, unless `screenReported` is false.
+    func makeModel(screenReported: Bool = true) -> SessionModel {
         var dependencies = SessionModel.Dependencies(
-            ladder: ladder, secrets: secrets, pasteboard: localPasteboard ?? pasteboard, clock: SystemClock(), repository: repository, defaults: defaults
+            ladder: ladder, secrets: secrets, pasteboard: localPasteboard ?? pasteboard, clock: clock, repository: repository, defaults: defaults
         )
         dependencies.mutesAudio = true
         dependencies.bannerDuration = nil
@@ -106,7 +109,9 @@ struct Fixture {
         dependencies.controlsHandleTimeout = controlsHandleTimeout
         dependencies.owner = owner
         if let downloadsDirectory { dependencies.downloadsDirectory = { downloadsDirectory } }
-        return SessionModel(computer: computer, dependencies: dependencies)
+        let model = SessionModel(computer: computer, dependencies: dependencies)
+        if screenReported { model.windowScreenChanged(showsHDR: false) }
+        return model
     }
 
     /// A started model, laid out in a 400×300 pt view once `condition` holds. For sessions that end
@@ -176,4 +181,17 @@ func tap(at point: ViewPoint, time: Double = 1) -> [[TouchSample]] {
         [TouchSample(id: 1, phase: .began, location: point, timestamp: time)],
         [TouchSample(id: 1, phase: .ended, location: point, timestamp: time + 0.05)],
     ]
+}
+
+/// Real time, counting the sleeps begun on it, so a test can tell that something is waiting.
+final class CountingClock: AppClock {
+    private let count = Mutex(0)
+    var sleeps: Int { count.withLock { $0 } }
+    var now: Date { Date() }
+    var uptime: Double { ProcessInfo.processInfo.systemUptime }
+
+    func sleep(for duration: Duration) async throws {
+        count.withLock { $0 += 1 }
+        try await Task.sleep(for: duration)
+    }
 }

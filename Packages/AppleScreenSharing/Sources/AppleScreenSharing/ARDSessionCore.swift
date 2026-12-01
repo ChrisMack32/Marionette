@@ -60,6 +60,11 @@ struct SessionTiming: Sendable {
     var physicalLayoutGrace: Duration = .seconds(2)
     /// How long the Mac may take to lay out a display configuration and name its ports.
     var displayChangeTimeout: Duration = .seconds(15)
+    /// The same for the session's first configuration, after which the opening displays, which
+    /// every Mac makes, are asked for instead. Macs lay the first one out in 0.5–2.3 s, 1.7 s for
+    /// one woken from sleep (macOS 27 VM, macOS 15.6 Mac mini); the fallback must still bring a
+    /// picture within the attempt's 20 s (``AppleScreenSharingBackend/firstPictureTimeout``).
+    var firstDisplayConfigurationTimeout: Duration = .seconds(8)
     /// How long the Mac may take to answer a media offer. It answers within a third of a second.
     var offerTimeout: Duration = .seconds(10)
     /// How long a picture leg may be silent, and how long it may go unrepaired, before the session
@@ -172,7 +177,8 @@ final class ARDSessionCore: Sendable, InputSink {
         /// High Performance: the displays that were live when the display change now out was asked
         /// for. They are live again if the Mac never takes the change up.
         var liveBeforeChange: Set<DisplayID> = []
-        /// High Performance: the displays are the ones the session asked for, not the opening ones.
+        /// High Performance: displays have been asked for, so pictures of the ones laid out may end
+        /// the wait for the session's start.
         var hasSessionDisplays = false
         /// High Performance: when the Mac answered the latest offer, while no display change is out.
         /// Its reports on every leg follow within a second.

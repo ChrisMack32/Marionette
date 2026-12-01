@@ -205,6 +205,24 @@ import Testing
         model.disconnect()
     }
 
+    /// The session starts before its screen is laid out. A screen that reports HDR while the
+    /// session waits for it, as the connecting screen does, has its displays asked for in HDR from
+    /// the start.
+    @Test func anHDRScreenReportedJustAfterTheStartGetsHDRFromTheStart() async throws {
+        var fixture = try Fixture()
+        fixture.computer.display = .fitToDevice
+        let clock = CountingClock()
+        fixture.clock = clock
+        let model = fixture.makeModel(screenReported: false)
+        model.stageLayoutChanged(size: CGSize(width: 1032, height: 1376), safeArea: .zero, deviceScale: 2)
+        model.start()
+        try await waitUntil { clock.sleeps > 0 }
+        model.windowScreenChanged(showsHDR: true)
+        try await waitUntil { model.phase == .connected }
+        #expect(model.selectedDisplay?.isHDR == true, "asked for in HDR from the start")
+        model.disconnect()
+    }
+
     /// The window's screen is often reported only once the connection is under way; the displays
     /// asked for at the start are then asked for again, in HDR, as soon as the session is up.
     @Test(arguments: [false, true])

@@ -221,15 +221,18 @@ private struct ExternalOnlyTrackpad: View {
     }
 }
 
-/// Reports the pane a remote display would get here, before there is one. A "fit to this device"
-/// session asks for its display while it connects, and needs to know the shape to ask for.
+/// Reports the pane a remote display would get here, and whether its screen can show HDR, before
+/// there is one. A session asks for its displays while it connects: a "fit to this device" one
+/// needs the shape to ask for, and High Performance whether to ask for HDR.
 struct StagePaneProbe: ViewModifier {
     let session: SessionModel
     @Environment(\.displayScale) private var displayScale
     @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.launchOptions) private var launchOptions
 
     func body(content: Content) -> some View {
         content.background {
+            ScreenHDRReader { session.windowScreenChanged(showsHDR: $0 || launchOptions.isHDRScreenOverride) }
             GeometryReader { proxy in
                 let insets = proxy.safeAreaInsets
                 let size = CGSize(

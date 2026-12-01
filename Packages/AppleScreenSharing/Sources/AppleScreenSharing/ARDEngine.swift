@@ -21,8 +21,9 @@ actor ARDEngine {
         var changeOutstanding = false
         /// A layout has arrived since the latest display configuration was sent.
         var layoutSinceChange = false
-        /// The session's own size has been asked for; before that only the opening displays exist.
-        var sessionSizeApplied = false
+        /// The Mac has accepted an offer. Until then the session is starting, and a change asked
+        /// for meanwhile waits for the answer.
+        var hasStreamed = false
         var desired: [VirtualDisplayMode]
         /// What was last asked for; empty when that is unknown (a request the Mac never answered).
         var applied: [VirtualDisplayMode] = []
@@ -172,13 +173,36 @@ actor ARDEngine {
         let desired = requests.map { Self.mode(for: $0, profile: offer.bandwidthProfile, allowsHDR: allowsHDR) }
         highPerformance = HighPerformance(offer: offer, requests: requests, desired: desired, allowsHDR: allowsHDR)
         core.note("asking for \(core.videoCodec == .hevc ? "HEVC 4:4:4" : "H.264") pictures")
-        // Every virtual display is created at one canonical mode first; the session's own size
-        // follows once the stream has been agreed for it. That lets macOS restore the displays'
-        // arrangement and window placement before their live sizes apply.
-        connection.send(ClientMessage.setDisplayConfiguration(Array(repeating: .opening, count: desired.count), dynamic: false))
+        // A Mac takes 1.5–2 s and a new stream for each configuration, so the first is already the
+        // session's own size and HDR.
+        connection.send(ClientMessage.setDisplayConfiguration(desired, dynamic: true))
         connection.send(ClientMessage.setEncodings(Encoding.highPerformance))
+        core.note("asked for virtual displays: " + Self.describe(desired))
+        highPerformance?.applied = desired
         highPerformance?.changeOutstanding = true
+        core.shared.withLock { $0.hasSessionDisplays = true }
+        startTimer(for: .change, limit: core.timing.firstDisplayConfigurationTimeout)
+    }
+
+    /// The opening displays: a mode every Mac makes, asked for in place of a first configuration
+    /// the Mac did not take up. The session keeps them until its displays are next asked for;
+    /// asking again at once for what went unanswered would outlast the connection attempt.
+    private func sendOpeningDisplays() {
+        guard var state = highPerformance, let core else { return }
+        let modes = Array(repeating: VirtualDisplayMode.opening, count: state.offer.videos.count)
+        connection.send(ClientMessage.setDisplayConfiguration(modes, dynamic: false))
+        core.note("asked for virtual displays at the opening size: " + Self.describe(modes))
+        state.desired = modes
+        state.applied = modes
+        state.changeOutstanding = true
+        state.layoutSinceChange = false
+        state.requestSerial += 1
+        highPerformance = state
         startTimer(for: .change)
+    }
+
+    private static func describe(_ modes: [VirtualDisplayMode]) -> String {
+        modes.map { "\($0.pointWidth) × \($0.pointHeight) pt (\($0.pixelWidth) × \($0.pixelHeight) px\($0.isHDR ? ", HDR" : ""))" }.joined(separator: " and ")
     }
 
     /// How long Standard mode waits for a layout before going by the framebuffer's size.
@@ -667,10 +691,8 @@ actor ARDEngine {
             core.shared.withLock { $0.lastAnswerAt = .now }
             // Apple's viewer sends its encoding list again after every answer.
             connection.send(ClientMessage.setEncodings(Encoding.highPerformance))
-            if !state.sessionSizeApplied {
-                highPerformance?.sessionSizeApplied = true
-                sendDisplayChange()
-            } else if state.desired != state.applied {
+            highPerformance?.hasStreamed = true
+            if state.desired != state.applied {
                 sendDisplayChange()
             } else {
                 resolveVirtualDisplayWaiters(.success(()))
@@ -812,7 +834,7 @@ actor ARDEngine {
         guard modes.count == state.offer.videos.count else { return }
         connection.send(ClientMessage.setDisplayConfiguration(modes, dynamic: true))
         if !isReassertion { core.restartMediaWatch() }
-        core.note((isReassertion ? "asked again for virtual displays: " : "asked for virtual displays: ") + modes.map { "\($0.pointWidth) × \($0.pointHeight) pt (\($0.pixelWidth) × \($0.pixelHeight) px\($0.isHDR ? ", HDR" : ""))" }.joined(separator: " and "))
+        core.note((isReassertion ? "asked again for virtual displays: " : "asked for virtual displays: ") + Self.describe(modes))
         state.applied = state.desired
         state.changeOutstanding = true
         state.layoutSinceChange = false
@@ -840,7 +862,7 @@ actor ARDEngine {
 
     /// Asks for the session's displays again, now or once the request that is out is answered.
     private func reassertVirtualDisplays() {
-        guard var state = highPerformance, state.sessionSizeApplied else { return }
+        guard var state = highPerformance, state.hasStreamed else { return }
         if state.changeOutstanding || state.offerOutstanding {
             state.reassertPending = true
             highPerformance = state
@@ -856,9 +878,9 @@ actor ARDEngine {
         case offer
     }
 
-    private func startTimer(for request: Request) {
+    private func startTimer(for request: Request, limit: Duration? = nil) {
         guard let core, let serial = highPerformance?.requestSerial else { return }
-        let limit = request == .change ? core.timing.displayChangeTimeout : core.timing.offerTimeout
+        let limit = limit ?? (request == .change ? core.timing.displayChangeTimeout : core.timing.offerTimeout)
         Task { [weak self] in
             try? await Task.sleep(for: limit)
             await self?.expire(request, serial: serial)
@@ -872,7 +894,7 @@ actor ARDEngine {
             guard state.changeOutstanding else { return }
             // The Mac ignored the configuration (some sizes and refresh rates it silently refuses).
             // Its displays stay as they were, and the next request is sent whatever it asks for.
-            core.note("the Mac did not take up the display configuration in \(core.timing.displayChangeTimeout)")
+            core.note("the Mac did not take up the display configuration in time")
             let unanswered = state.applied
             state.changeOutstanding = false
             state.applied = []
@@ -880,7 +902,12 @@ actor ARDEngine {
             highPerformance = state
             core.shared.withLock { $0.awaitingNewLayout = false }
             core.holdInputAfterDisplayChange(until: .now)
-            if state.desired != unanswered, state.sessionSizeApplied {
+            let opening = Array(repeating: VirtualDisplayMode.opening, count: state.offer.videos.count)
+            if !state.hasStreamed, unanswered != opening {
+                // The sizes asked for meanwhile are not what the session gets.
+                resolveVirtualDisplayWaiters(.failure(.timedOut))
+                sendOpeningDisplays()
+            } else if state.desired != unanswered, state.hasStreamed {
                 sendDisplayChange()
             } else {
                 // Live again, as they were: a Mac sends a picture only when its screen changes, so
@@ -908,7 +935,7 @@ actor ARDEngine {
             state.unansweredOffers += 1
             highPerformance = state
             resolveVirtualDisplayWaiters(.failure(.timedOut))
-            if state.unansweredOffers > 1 || !state.sessionSizeApplied {
+            if state.unansweredOffers > 1 || !state.hasStreamed {
                 core.finish(.mediaStalled(.silent))
             } else {
                 // A configuration brings fresh ports, and with them a fresh offer.
@@ -942,7 +969,7 @@ actor ARDEngine {
         if state.desired == state.applied, !state.changeOutstanding, !state.offerOutstanding { return }
         // Earlier requests are superseded: only the newest size is worth applying.
         resolveVirtualDisplayWaiters(.success(()))
-        if state.sessionSizeApplied, !state.changeOutstanding, !state.offerOutstanding {
+        if state.hasStreamed, !state.changeOutstanding, !state.offerOutstanding {
             sendDisplayChange()
         }
         // The change and the offer each have their own limit; this only bounds a wait that neither
@@ -1021,7 +1048,7 @@ actor ARDEngine {
         state.desired = state.requests.map { Self.mode(for: $0, profile: state.offer.bandwidthProfile, allowsHDR: false) }
         highPerformance = state
         guard state.desired != state.applied else { return }
-        if state.sessionSizeApplied, !state.changeOutstanding, !state.offerOutstanding {
+        if state.hasStreamed, !state.changeOutstanding, !state.offerOutstanding {
             sendDisplayChange()
         } else {
             highPerformance?.reassertPending = true
@@ -1039,7 +1066,7 @@ actor ARDEngine {
         state.allowsHDR = false
         state.desired = state.requests.map { Self.mode(for: $0, profile: .constrained, allowsHDR: false) }
         highPerformance = state
-        if state.sessionSizeApplied, !state.changeOutstanding, !state.offerOutstanding {
+        if state.hasStreamed, !state.changeOutstanding, !state.offerOutstanding {
             sendDisplayChange()
         } else {
             highPerformance?.reassertPending = true

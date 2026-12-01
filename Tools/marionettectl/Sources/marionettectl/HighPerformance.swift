@@ -186,11 +186,9 @@ func highPerformance(_ arguments: Arguments) async throws {
         ]
     )
 
-    // Every virtual display is first created at one canonical mode without dynamic resolution; the
-    // session's own size follows once the media stream has been agreed for it.
-    connection.send(ClientMessage.setDisplayConfiguration([.opening], dynamic: false))
+    connection.send(ClientMessage.setDisplayConfiguration([wantedDisplay], dynamic: true))
     connection.send(ClientMessage.setEncodings(Encoding.highPerformance))
-    log("asked for a virtual display")
+    log("asked for \(wanted.pointWidth) × \(wanted.pointHeight) pt at \(wanted.pixelWidth / wanted.pointWidth)x\(wantedDisplay.isHDR ? ", HDR" : "")")
 
     let recorder = StreamRecorder()
     recorder.traces = arguments.flags.contains("trace")
@@ -199,7 +197,6 @@ func highPerformance(_ arguments: Arguments) async throws {
     var layout: DisplayLayout?
     var portsAnnounced = false
     var offerOutstanding = false
-    var sessionSizeSent = false
     var layoutIsCurrent = false
     var streamingSince: ContinuousClock.Instant?
     var ports: MediaStreamReceiver.Ports?
@@ -236,7 +233,7 @@ func highPerformance(_ arguments: Arguments) async throws {
             return try await group.next() ?? nil
         } ?? nil
 
-        if streamingSince == nil, sessionSizeSent, recorder.state.withLock({ $0.pictures }) > 0 {
+        if streamingSince == nil, recorder.state.withLock({ $0.pictures }) > 0 {
             streamingSince = .now
             log("first picture")
         }
@@ -269,14 +266,6 @@ func highPerformance(_ arguments: Arguments) async throws {
                 offerOutstanding = false
                 log("the Mac answered the offer (\(legs) picture leg)")
                 connection.send(ClientMessage.setEncodings(Encoding.highPerformance))
-                if !sessionSizeSent {
-                    // Now the session's own size, with dynamic resolution. The change stops the
-                    // stream; it is offered again for the new display.
-                    sessionSizeSent = true
-                    layoutIsCurrent = false
-                    connection.send(ClientMessage.setDisplayConfiguration([wantedDisplay], dynamic: true))
-                    log("asked for \(wanted.pointWidth) × \(wanted.pointHeight) pt at \(wanted.pixelWidth / wanted.pointWidth)x\(wantedDisplay.isHDR ? ", HDR" : "")")
-                }
             case .failure(let failure):
                 throw Failure("the Mac refused the media stream: \(failure)")
             case .unknown(let type):

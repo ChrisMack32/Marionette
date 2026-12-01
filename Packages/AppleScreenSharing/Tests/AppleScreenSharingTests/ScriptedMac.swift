@@ -255,7 +255,7 @@ final class ScriptedMac: Sendable {
         var makesHDRDisplays = true
         /// The ports named: sound, then the two picture legs.
         var ports: [UInt16] = [5900, 5901, 5902]
-        /// Display configurations, counted from 0 (the opening one), that the Mac never answers.
+        /// Display configurations, counted from 0, that the Mac never answers.
         var unansweredConfigurations: Set<Int> = []
         /// Offers, counted from 0, that the Mac refuses with a failure of this kind and sub-code.
         var refusedOffers: [Int: (kind: UInt32, subCode: UInt32)] = [:]
@@ -1076,7 +1076,7 @@ final class ScriptedMac: Sendable {
             guard let interval = options.highPerformance.pictureInterval else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(for: interval)
-                let legs = media.withLock { $0.showsPictures ? $0.legs.count : 0 }
+                let legs = media.withLock { $0.legs.count }
                 for leg in 0..<legs { sendKeyframe(leg: leg) }
             }
         }
@@ -1214,8 +1214,6 @@ struct MediaState {
     /// Every this many picture packets one is lost on the way (0: none).
     var dropEvery = 0
     var packetCount = 0
-    /// The stream running is of the session's own displays (not the opening ones), which get pictures.
-    var showsPictures = false
 }
 
 extension ScriptedMac {
@@ -1380,12 +1378,7 @@ extension ScriptedMac {
                     )
                 }
             }
-            media.withLock {
-                $0.legs = legs
-                $0.showsPictures = index > 0
-            }
-            // The opening displays are replaced at once; only the session's own get pictures.
-            guard index > 0 else { return }
+            media.withLock { $0.legs = legs }
             for leg in legs.indices { sendKeyframe(leg: leg) }
         }
     }

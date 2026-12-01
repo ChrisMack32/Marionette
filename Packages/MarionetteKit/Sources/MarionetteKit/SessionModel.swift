@@ -82,6 +82,8 @@ public final class SessionModel: Identifiable {
     public private(set) var isHDREnabled: Bool
     /// The screen the session's window is on can show HDR.
     public private(set) var windowScreenShowsHDR = false
+    /// The window's screen has said whether it can show HDR at all.
+    @ObservationIgnored private var isWindowScreenKnown = false
     public private(set) var quality: QualityPreset
     /// The furthest step (``ConnectionPhase/order``) the current attempt has reached; -1 before any.
     public private(set) var connectionProgress = -1
@@ -366,17 +368,22 @@ public final class SessionModel: Identifiable {
         let progressTask = Task { [weak self] in
             for await step in steps { self?.noteProgress(step, token: token) }
         }
+        let needsPane = configuration.display == .fitToDevice
+        let needsScreen = isHDREnabled && configuration.mode != .standard
         connectTask = Task { [weak self] in
             defer {
                 progress.finish()
                 progressTask.cancel()
             }
-            // A fitted display is asked for at connect time, which needs the pane's shape. The session
-            // starts before its screen has been laid out, so give layout a moment to report it; a
-            // late answer only costs one resize after connecting.
-            if configuration.display == .fitToDevice {
+            // A fitted display is asked for at connect time, which needs the pane's shape, and High
+            // Performance's displays are asked for in HDR then, which needs the window's screen. The
+            // session starts before its screen has been laid out, so give layout a moment to report
+            // them; a late answer only costs one more request after connecting.
+            if needsPane || needsScreen {
                 for _ in 0..<12 {
-                    guard let self, self.attempt == token, self.stagePane.isEmpty else { break }
+                    guard let self, self.attempt == token,
+                          (needsPane && self.stagePane.isEmpty) || (needsScreen && !self.isWindowScreenKnown)
+                    else { break }
                     try? await clock.sleep(for: .milliseconds(50))
                 }
             }
@@ -1355,6 +1362,7 @@ public final class SessionModel: Identifiable {
     /// The session's window is on a screen that can show HDR, or not: reported when the window
     /// appears and whenever it moves to another screen (Stage Manager on an extended display).
     public func windowScreenChanged(showsHDR: Bool) {
+        isWindowScreenKnown = true
         guard showsHDR != windowScreenShowsHDR else { return }
         windowScreenShowsHDR = showsHDR
         displaysChangedScreens()

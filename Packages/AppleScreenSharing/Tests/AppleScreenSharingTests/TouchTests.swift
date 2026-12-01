@@ -190,8 +190,8 @@ private func finger(_ id: Int, _ x: Double, _ y: Double, _ phase: TouchEvent.Con
         try session.touch([finger(0, 319, 0)])
         await until("the touch", timeout: .seconds(10)) { mac.touches.count == 1 }
         let touch = try #require(mac.touches.first)
-        // Each configuration's displays get new ids: the opening display 0x4001, the session's 0x4002.
-        #expect(touch.display == 0x4002)
+        // Each configuration's displays get new ids, from 0x4001.
+        #expect(touch.display == 0x4001)
         #expect(touch.report.contacts.map { [$0.x, $0.y] } == [[65535, 0]])
         await session.disconnect()
     }
