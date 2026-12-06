@@ -56,9 +56,15 @@ public struct DirectTransportProvider: TransportProvider {
     /// peer is at, so nothing would arrive. The socket is pinned to the interface the stream is on:
     /// a datagram socket otherwise follows the default route, which is not always that path.
     public func openDatagramChannel(_ options: DatagramOptions) async throws -> any DatagramChannel {
-        let (host, interfaceName) = route.state.withLock { state in
-            (state.usesProxy ? nil : state.connectedPeer?.host, state.usesProxy ? nil : state.interfaceName)
+        let (host, interfaceName, family) = route.state.withLock { state -> (String?, String?, Int32?) in
+            guard !state.usesProxy else { return (nil, nil, nil) }
+            // The address TCP reached, in the family it reached it. A name is resolved in that
+            // family only when there is no numeric address to use instead.
+            let family = state.connectedPeer.flatMap { UDPDatagramChannel.literalAddress($0.host, port: $0.port)?.family }
+            return (state.connectedPeer?.host, state.interfaceName, family)
         }
-        return try UDPDatagramChannel.open(host: host ?? peer.host, options: options, interfaceName: interfaceName)
+        return try UDPDatagramChannel.open(
+            host: host ?? peer.host, options: options, interfaceName: interfaceName, preferredFamily: family
+        )
     }
 }
