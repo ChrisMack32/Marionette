@@ -74,17 +74,24 @@ final class PipeStream: ByteStream {
     private let incoming: PipeHalf
     private let outgoing: PipeHalf
     private let chunkLimit: Int
+    private let metered: Bool?
 
-    init(incoming: PipeHalf, outgoing: PipeHalf, chunkLimit: Int = .max) {
+    init(incoming: PipeHalf, outgoing: PipeHalf, chunkLimit: Int = .max, metered: Bool? = nil) {
         self.incoming = incoming
         self.outgoing = outgoing
         self.chunkLimit = chunkLimit
+        self.metered = metered
     }
 
-    static func pair(clientChunkLimit: Int = .max) -> (client: PipeStream, server: PipeStream) {
+    static func pair(clientChunkLimit: Int = .max, clientIsMetered: Bool? = nil) -> (client: PipeStream, server: PipeStream) {
         let (a, b) = (PipeHalf(), PipeHalf())
-        return (PipeStream(incoming: a, outgoing: b, chunkLimit: clientChunkLimit), PipeStream(incoming: b, outgoing: a))
+        return (
+            PipeStream(incoming: a, outgoing: b, chunkLimit: clientChunkLimit, metered: clientIsMetered),
+            PipeStream(incoming: b, outgoing: a)
+        )
     }
+
+    var isMetered: Bool? { metered }
 
     func read(upTo maxLength: Int) async throws -> Data? {
         await incoming.read(upTo: max(1, min(maxLength, chunkLimit)))
@@ -1609,20 +1616,26 @@ final class ScriptedMacTransport: TransportProvider {
     let options: ScriptedMac.Options
     /// Caps what each read on the viewer's side returns. 1 delivers the Mac's bytes one at a time.
     let chunkLimit: Int
+    /// What the viewer's stream reports for ``ByteStream/isMetered``. `nil` when it cannot tell.
+    let reportsMetered: Bool?
     let macs = Mutex<[ScriptedMac]>([])
     let datagramChannels = Mutex<[ScriptedDatagramChannel]>([])
 
-    init(options: ScriptedMac.Options = ScriptedMac.Options(), isTunnelled: Bool = false, supportsDatagrams: Bool = false, chunkLimit: Int = .max) {
+    init(
+        options: ScriptedMac.Options = ScriptedMac.Options(), isTunnelled: Bool = false, supportsDatagrams: Bool = false,
+        chunkLimit: Int = .max, reportsMetered: Bool? = nil
+    ) {
         self.options = options
         self.isTunnelled = isTunnelled
         self.supportsDatagrams = supportsDatagrams
         self.chunkLimit = chunkLimit
+        self.reportsMetered = reportsMetered
     }
 
     var latest: ScriptedMac { macs.withLock { $0.last! } }
 
     func openStream(port: UInt16) async throws -> any ByteStream {
-        let (client, server) = PipeStream.pair(clientChunkLimit: chunkLimit)
+        let (client, server) = PipeStream.pair(clientChunkLimit: chunkLimit, clientIsMetered: reportsMetered)
         let mac = ScriptedMac(stream: server, options: options)
         macs.withLock { $0.append(mac) }
         Task {
