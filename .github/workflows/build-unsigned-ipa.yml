@@ -131,7 +131,7 @@ jobs:
         with:
           name: Marionette-unsigned-ipa
           path: build/Marionette-unsigned.ipa
-          retention-days: 14
+          retention-days: 90
           if-no-files-found: error
           # Already compressed.
           compression-level: 0
