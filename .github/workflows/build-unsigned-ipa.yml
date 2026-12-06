@@ -1,0 +1,137 @@
+# Copyright © 2026 Turing Software, LLC
+# SPDX-License-Identifier: Apache-2.0
+#
+# Builds an unsigned IPA of the iOS app. GitHub's macos-latest image is macOS 26 and stops at
+# Xcode 26, which cannot compile this project's iOS 27 calls, so the job runs on the macOS 27
+# image (the xcode-27 label) and selects the newest Xcode installed there. The deployment target
+# stays iOS 26, as project.yml sets it.
+name: Unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - fix/cellular-full-profile
+
+concurrency:
+  group: unsigned-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: write
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+
+jobs:
+  ipa:
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+
+      - name: Select the newest Xcode
+        id: xcode
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          echo "Installed Xcode:"
+          ls -d /Applications/Xcode*.app
+          # Newest installed Xcode, betas aside. Compared field by field so the runner's BSD sort
+          # is enough. On this image that is 27.2, with 27.1 beside it.
+          best=""
+          xcode=""
+          for candidate in /Applications/Xcode_*.app; do
+            name="$(basename "$candidate" .app)"
+            if echo "$name" | grep -qi beta; then continue; fi
+            ver="${name#Xcode_}"
+            if [[ -z "$best" ]] || [[ "$(printf '%s\n%s\n' "$best" "$ver" | sort -t. -k1,1n -k2,2n -k3,3n | tail -1)" == "$ver" ]]; then
+              best="$ver"
+              xcode="$candidate"
+            fi
+          done
+          [[ -n "$xcode" ]] || { echo "::error::The image has no Xcode."; exit 1; }
+          sudo xcode-select -s "$xcode"
+          xcodebuild -version
+          echo "path=$xcode" >> "$GITHUB_OUTPUT"
+          echo "version=$(xcodebuild -version | tr -s ' \n' '--' | sed 's/-$//')" >> "$GITHUB_OUTPUT"
+          echo "openssl=$(git rev-parse HEAD:ThirdParty/openssl)" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Build tools"
+            echo "- Runner: \`$RUNNER_NAME\` (\`xcode-27\`, macOS $(sw_vers -productVersion))"
+            echo "- Xcode: $(xcodebuild -version | tr '\n' ' ') at \`$xcode\`"
+            echo "- SDK: $(xcrun --sdk iphoneos --show-sdk-version) ($(xcrun --sdk iphoneos --show-sdk-path))"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Restore OpenSSL
+        id: openssl
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            Packages/COpenSSL/OpenSSL.xcframework
+            Packages/COpenSSL/OpenSSL.stamp
+          key: openssl-ipa-${{ steps.xcode.outputs.openssl }}-${{ hashFiles('Scripts/build-deps.sh') }}-${{ steps.xcode.outputs.version }}
+
+      - name: Build OpenSSL
+        run: Scripts/build-deps.sh
+
+      - name: Save OpenSSL
+        if: steps.openssl.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            Packages/COpenSSL/OpenSSL.xcframework
+            Packages/COpenSSL/OpenSSL.stamp
+          key: ${{ steps.openssl.outputs.cache-primary-key }}
+
+      - name: Archive and package the IPA
+        run: |
+          set -euo pipefail
+          xcodegen generate --quiet
+          xcodebuild archive -project Marionette.xcodeproj -scheme Marionette -configuration Release \
+              -destination 'generic/platform=iOS' -archivePath build/Marionette.xcarchive \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+              -quiet
+          app="$(find build/Marionette.xcarchive/Products/Applications -maxdepth 1 -type d -name '*.app' | head -1)"
+          [[ -n "$app" && -d "$app" ]] || { echo "::error::The archive has no app."; find build -name '*.app'; exit 1; }
+          # A signature Xcode still attached would keep entitlements the re-sign has to replace.
+          # There are no app extensions and no app-group entitlements in the project.
+          codesign --remove-signature "$app" 2>/dev/null || true
+          rm -rf build/ipa
+          mkdir -p build/ipa/Payload
+          cp -R "$app" "build/ipa/Payload/$(basename "$app")"
+          ditto -c -k --keepParent build/ipa/Payload build/Marionette-unsigned.ipa
+          unzip -l build/Marionette-unsigned.ipa | grep -q "Payload/$(basename "$app")/Info.plist"
+          {
+            echo "### Unsigned IPA"
+            echo "- \`$(basename "$app")\` ($(du -h build/Marionette-unsigned.ipa | cut -f1))"
+            echo "- Version $(plutil -extract CFBundleShortVersionString raw "build/ipa/Payload/$(basename "$app")/Info.plist") ($(plutil -extract CFBundleVersion raw "build/ipa/Payload/$(basename "$app")/Info.plist"))"
+            echo "### Bundle identifiers"
+          } >> "$GITHUB_STEP_SUMMARY"
+          while IFS= read -r plist; do
+            id="$(plutil -extract CFBundleIdentifier raw "$plist" 2>/dev/null || echo "(none)")"
+            rel="${plist#build/ipa/Payload/}"
+            echo "- \`$id\` — \`$rel\`" >> "$GITHUB_STEP_SUMMARY"
+          done < <(find build/ipa/Payload -name Info.plist | sort)
+          if find build/ipa/Payload -name '*.appex' -print -quit | grep -q .; then
+            echo "### Extensions" >> "$GITHUB_STEP_SUMMARY"
+            find build/ipa/Payload -name '*.appex' -print >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No app extensions (\`.appex\`) are embedded." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Marionette-unsigned-ipa
+          path: build/Marionette-unsigned.ipa
+          retention-days: 90
+          if-no-files-found: error
+          # Already compressed.
+          compression-level: 0

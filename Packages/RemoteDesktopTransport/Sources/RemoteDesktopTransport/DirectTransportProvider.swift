@@ -15,6 +15,8 @@ public struct DirectTransportProvider: TransportProvider {
         struct State {
             var connectedPeer: Endpoint?
             var usesProxy = false
+            /// The interface the last stream's path is on, which datagrams are pinned to.
+            var interfaceName: String?
         }
 
         let state = Mutex(State())
@@ -42,6 +44,7 @@ public struct DirectTransportProvider: TransportProvider {
         let stream = try await TCPByteStream.connect(to: Endpoint(host: peer.host, port: port), timeout: connectTimeout)
         route.state.withLock { state in
             state.usesProxy = stream.usesProxy
+            state.interfaceName = stream.usesProxy ? nil : stream.interfaceName
             if let reached = stream.connectedPeer { state.connectedPeer = reached }
         }
         return stream
@@ -50,9 +53,18 @@ public struct DirectTransportProvider: TransportProvider {
     /// Opens UDP to the address and family the streams reached, not to whatever the host name
     /// resolves to first now: for a `.local` name or a dual-stack host the two can differ (TCP over
     /// IPv6 link-local, UDP over IPv4, say), and the Mac sends its media to the address its TCP
-    /// peer is at, so nothing would arrive.
+    /// peer is at, so nothing would arrive. The socket is pinned to the interface the stream is on:
+    /// a datagram socket otherwise follows the default route, which is not always that path.
     public func openDatagramChannel(_ options: DatagramOptions) async throws -> any DatagramChannel {
-        let host = route.state.withLock { $0.usesProxy ? nil : $0.connectedPeer?.host } ?? peer.host
-        return try UDPDatagramChannel.open(host: host, options: options)
+        let (host, interfaceName, family) = route.state.withLock { state -> (String?, String?, Int32?) in
+            guard !state.usesProxy else { return (nil, nil, nil) }
+            // The address TCP reached, in the family it reached it. A name is resolved in that
+            // family only when there is no numeric address to use instead.
+            let family = state.connectedPeer.flatMap { UDPDatagramChannel.literalAddress($0.host, port: $0.port)?.family }
+            return (state.connectedPeer?.host, state.interfaceName, family)
+        }
+        return try UDPDatagramChannel.open(
+            host: host ?? peer.host, options: options, interfaceName: interfaceName, preferredFamily: family
+        )
     }
 }

@@ -1221,10 +1221,12 @@ private func expected(width: Int, height: Int, generation: (Int, Int) -> Int = {
         return backend
     }
 
-    static func transport(_ configure: (inout ScriptedMac.HighPerformanceScript) -> Void = { _ in }) -> ScriptedMacTransport {
+    static func transport(
+        _ configure: (inout ScriptedMac.HighPerformanceScript) -> Void = { _ in }, metered: Bool? = nil
+    ) -> ScriptedMacTransport {
         var options = ScriptedMac.Options()
         configure(&options.highPerformance)
-        return ScriptedMacTransport(options: options, supportsDatagrams: true)
+        return ScriptedMacTransport(options: options, supportsDatagrams: true, reportsMetered: metered)
     }
 
     static let smallMode = VirtualDisplayMode(pixelWidth: 320, pixelHeight: 200, pointWidth: 320, pointHeight: 200)
@@ -1244,6 +1246,16 @@ private func expected(width: Int, height: Int, generation: (Int, Int) -> Int = {
         #expect(frame.pixelSize == PixelSize(width: 320, height: 200))
         // A Mac never offers curtain mode for virtual displays.
         #expect(session.capabilities.curtain.unavailableReason == .requiresMode(.standard))
+        await session.disconnect()
+    }
+
+    /// The constrained profile asks for a display in whole multiples of 16 points, so 320 × 200
+    /// would be asked for as 320 × 192. A metered path still starts in the full profile; the
+    /// session steps down only after the full rate has failed to arrive whole.
+    @Test func aMeteredPathStartsInTheFullProfile() async throws {
+        let transport = Self.transport(metered: true)
+        let session = try await Self.backend.connect(Self.request(transport))
+        #expect(transport.latest.configurations == [[Self.smallMode]])
         await session.disconnect()
     }
 
@@ -1889,7 +1901,7 @@ private func expected(width: Int, height: Int, generation: (Int, Int) -> Int = {
         await session.disconnect()
     }
 
-    /// A session that starts in the constrained profile (a metered network) has no HDR to offer.
+    /// A session asked to start in the constrained profile has no HDR to offer.
     @Test func aConstrainedStartHasNoHDR() async throws {
         let transport = Self.transport()
         let notes = Notes()

@@ -3,7 +3,6 @@
 
 public import ARDProtocol
 import Foundation
-import Network
 public import RemoteDesktopCore
 import RemoteDesktopDecode
 import Synchronization
@@ -139,7 +138,6 @@ public struct AppleScreenSharingBackend: RemoteDesktopBackend {
                 await stream.close()
                 throw .cancelled
             }
-            let streamIsMetered = stream.isMetered
 
             if attempt == 1 { request.progress(.negotiating) }
             var configuration = ARDConnection.Configuration()
@@ -221,22 +219,10 @@ public struct AppleScreenSharingBackend: RemoteDesktopBackend {
             }
 
             request.progress(.preparingDisplays)
-            var timing = sessionTiming
-            // A cellular or metered path rarely carries the full 20–60 Mbit/s: start lighter there.
-            // The network the session itself runs over decides; the device's default route only
-            // when the stream cannot tell.
-            var isMetered = false
-            if mode == .highPerformance, timing.bandwidthProfile == .full {
-                if let streamIsMetered {
-                    isMetered = streamIsMetered
-                } else {
-                    isMetered = await Self.pathIsMetered()
-                }
-            }
-            if isMetered {
-                diagnostics?("on a cellular or metered network: starting in the constrained media profile")
-                timing.bandwidthProfile = .constrained
-            }
+            // The offer starts in the full profile on every path, a metered one included. The
+            // constrained profile is a step down after the full rate has failed to arrive whole,
+            // not a guess made before any picture.
+            let timing = sessionTiming
             let session = ARDSession(
                 connection: connection, transport: transport, serverInit: established.serverInit, mode: mode,
                 options: request.options,
@@ -321,24 +307,6 @@ public struct AppleScreenSharingBackend: RemoteDesktopBackend {
             return session
         }
         throw .authenticationFailed(detail: previousFailure)
-    }
-
-    /// Whether the device's current network path is cellular or marked expensive.
-    static func pathIsMetered() async -> Bool {
-        let monitor = NWPathMonitor()
-        defer { monitor.cancel() }
-        let answer = Mutex<CheckedContinuation<Bool, Never>?>(nil)
-        return await withCheckedContinuation { continuation in
-            answer.withLock { $0 = continuation }
-            monitor.pathUpdateHandler = { path in
-                answer.withLock { $0.take() }?.resume(returning: path.isExpensive || path.usesInterfaceType(.cellular))
-            }
-            monitor.start(queue: DispatchQueue(label: "llc.turing.marionette.path"))
-            // The first update comes at once; never wait long for it.
-            DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) {
-                answer.withLock { $0.take() }?.resume(returning: false)
-            }
-        }
     }
 
     /// Why a High Performance stream that is starting will not start, if it is clear yet.

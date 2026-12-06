@@ -1,6 +1,7 @@
 // Copyright © 2026 Turing Software, LLC
 // SPDX-License-Identifier: Apache-2.0
 
+import Darwin
 import Foundation
 import Network
 public import RemoteDesktopCore
@@ -33,6 +34,13 @@ public final class TCPByteStream: ByteStream {
     /// without internet access), while this connection runs over Wi-Fi.
     public var isMetered: Bool? {
         connection.currentPath.map { $0.isExpensive || $0.usesInterfaceType(.cellular) }
+    }
+
+    /// The interface this connection's path is using, by name (`en0`, `utun3`). A datagram socket
+    /// follows the default route unless it is bound to this interface, and that route is not always
+    /// the path the connection is on.
+    public var interfaceName: String? {
+        Self.interfaceName(of: connection.currentPath)
     }
 
     private init(connection: NWConnection, queue: DispatchQueue, connectedPeer: Endpoint?, usesProxy: Bool) {
@@ -199,6 +207,64 @@ public final class TCPByteStream: ByteStream {
                 }
             }
         }
+    }
+
+    /// The interface a path is using. A scoped address names it; otherwise the interface that owns
+    /// the local address does, and a path with a single interface is on that one.
+    static func interfaceName(of path: NWPath?) -> String? {
+        guard let path else { return nil }
+        if let name = scopedInterface(path.localEndpoint) ?? scopedInterface(path.remoteEndpoint) {
+            return name
+        }
+        if let name = interfaceOwning(path.localEndpoint) {
+            return name
+        }
+        if let only = path.availableInterfaces.first, path.availableInterfaces.count == 1 {
+            return only.name
+        }
+        return nil
+    }
+
+    private static func scopedInterface(_ endpoint: NWEndpoint?) -> String? {
+        guard case .hostPort(let host, _) = endpoint else { return nil }
+        switch host {
+        case .ipv6(let address): return address.interface?.name
+        case .name(_, let interface): return interface?.name
+        default: return nil
+        }
+    }
+
+    /// The interface that has `endpoint`'s local address. A tunnel's address lives on the tunnel.
+    private static func interfaceOwning(_ endpoint: NWEndpoint?) -> String? {
+        guard case .hostPort(let host, _) = endpoint else { return nil }
+        let wanted: (family: sa_family_t, bytes: [UInt8])
+        switch host {
+        case .ipv4(let address): wanted = (sa_family_t(AF_INET), Array(address.rawValue))
+        case .ipv6(let address): wanted = (sa_family_t(AF_INET6), Array(address.rawValue))
+        default: return nil
+        }
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0, let list else { return nil }
+        defer { freeifaddrs(list) }
+        var cursor: UnsafeMutablePointer<ifaddrs>? = list
+        while let entry = cursor {
+            defer { cursor = entry.pointee.ifa_next }
+            guard let address = entry.pointee.ifa_addr, address.pointee.sa_family == wanted.family else { continue }
+            let matches: Bool
+            if wanted.family == sa_family_t(AF_INET) {
+                matches = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { pointer in
+                    let addr = pointer.pointee.sin_addr
+                    return withUnsafeBytes(of: addr) { Array($0) == wanted.bytes }
+                }
+            } else {
+                matches = address.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { pointer in
+                    let addr = pointer.pointee.sin6_addr
+                    return withUnsafeBytes(of: addr) { Array($0) == wanted.bytes }
+                }
+            }
+            if matches { return String(cString: entry.pointee.ifa_name) }
+        }
+        return nil
     }
 
     /// The connection's remote address in numbers, with the interface of a scoped IPv6 address.

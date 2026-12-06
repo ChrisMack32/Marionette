@@ -226,10 +226,12 @@ private final class CoalescingSOCKSProxy: Sendable {
         #expect(peer.port == server.port)
         #expect(["127.0.0.1", "::1"].contains(peer.host))
         #expect(!byName.usesProxy)
+        #expect(byName.interfaceName == "lo0")
         await byName.close()
 
         let linkLocal = try await TCPByteStream.connect(to: Endpoint(host: "fe80::1%lo0", port: server.port))
         #expect(linkLocal.connectedPeer == Endpoint(host: "fe80::1%lo0", port: server.port))
+        #expect(linkLocal.interfaceName == "lo0")
         await linkLocal.close()
     }
 
@@ -472,6 +474,68 @@ private final class CoalescingSOCKSProxy: Sendable {
         var length = socklen_t(MemoryLayout<Int32>.size)
         getsockopt(descriptor, SOL_SOCKET, SO_RCVBUF, &held, &length)
         return Int(held)
+    }
+
+    /// A datagram sent on the loopback interface still arrives there. An unknown name does not
+    /// stop the socket opening: it stays on the default route.
+    @Test func aSocketCanBePinnedToLoopback() throws {
+        let receiver = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+        defer { close(receiver) }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr = in_addr(s_addr: INADDR_LOOPBACK.bigEndian)
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(receiver, $0, length) == 0 && getsockname(receiver, $0, &length) == 0 }
+        }
+        #expect(bound)
+        let port = UInt16(bigEndian: address.sin_port)
+        var timeout = timeval(tv_sec: 2, tv_usec: 0)
+        setsockopt(receiver, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+
+        let channel = try UDPDatagramChannel.open(host: "127.0.0.1", options: DatagramOptions(remotePort: port), interfaceName: "lo0")
+        defer { channel.close() }
+        #expect(channel.pinnedInterface == "lo0")
+        channel.send(Data([7]))
+        var byte: UInt8 = 0
+        #expect(recv(receiver, &byte, 1, 0) == 1 && byte == 7)
+
+        let unpinned = try UDPDatagramChannel.open(host: "127.0.0.1", options: DatagramOptions(remotePort: 9), interfaceName: "no-such-if")
+        defer { unpinned.close() }
+        #expect(unpinned.pinnedInterface == nil)
+        #expect(unpinned.addressFamily == AF_INET)
+    }
+
+    /// An IPv4 literal stays IPv4. Name lookup on a NAT64 network would synthesize an IPv6 address
+    /// for it, and the socket would then not match the IPv4 datagrams the peer sends.
+    @Test func anIPv4LiteralIsNotSynthesized() throws {
+        let channel = try UDPDatagramChannel.open(host: "192.0.2.1", options: DatagramOptions(remotePort: 9))
+        defer { channel.close() }
+        #expect(channel.addressFamily == AF_INET)
+        let parsed = try #require(UDPDatagramChannel.literalAddress("192.0.2.1", port: 9))
+        #expect(parsed.family == AF_INET)
+        #expect(UDPDatagramChannel.literalAddress("localhost", port: 9) == nil)
+    }
+
+    @Test func anIPv6LiteralKeepsItsFamilyAndScope() throws {
+        let loopback = try UDPDatagramChannel.open(host: "::1", options: DatagramOptions(remotePort: 9))
+        defer { loopback.close() }
+        #expect(loopback.addressFamily == AF_INET6)
+
+        var scoped = try #require(UDPDatagramChannel.literalAddress("fe80::1%lo0", port: 9))
+        #expect(scoped.family == AF_INET6)
+        let scope = withUnsafePointer(to: &scoped.storage) {
+            $0.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee.sin6_scope_id }
+        }
+        #expect(scope == if_nametoindex("lo0"))
+        #expect(UDPDatagramChannel.literalAddress("[::1]", port: 1)?.family == AF_INET6)
+    }
+
+    @Test func aHostnameCanBeLimitedToThePeersFamily() throws {
+        let channel = try UDPDatagramChannel.open(host: "localhost", options: DatagramOptions(remotePort: 9), preferredFamily: AF_INET)
+        defer { channel.close() }
+        #expect(channel.addressFamily == AF_INET)
     }
 
     @Test func secondBindToSamePortIsRefused() throws {
